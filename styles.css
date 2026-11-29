@@ -622,7 +622,9 @@ h2 {
 
 .live-view {
   position: relative;
-  min-height: 300px;
+  width: min(100%, var(--camera-frame-width, 350px));
+  aspect-ratio: var(--camera-aspect, 9 / 16);
+  margin-inline: auto;
   overflow: hidden;
   border-radius: var(--radius-panel);
   background: var(--screen);
@@ -631,22 +633,59 @@ h2 {
 
 .live-view__video {
   width: 100%;
-  height: auto;
-  max-height: min(62svh, 620px);
+  height: 100%;
   display: block;
-  aspect-ratio: 3 / 4;
   object-fit: cover;
   background: var(--screen);
 }
 
 .live-view__empty {
-  min-height: 300px;
+  width: 100%;
+  height: 100%;
   display: grid;
   place-content: center;
   justify-items: center;
   gap: 24px;
   padding: 32px;
   color: #e5e3dc;
+  text-align: center;
+}
+
+.camera-tools {
+  position: absolute;
+  z-index: 1;
+  top: 12px;
+  right: 12px;
+  left: 12px;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.camera-tools .button {
+  min-height: 44px;
+  padding: 9px 14px;
+  background: var(--white);
+  color: var(--ink);
+}
+
+.camera-tools .button:hover {
+  background: var(--paper-deep);
+}
+
+.camera-live-status {
+  position: absolute;
+  z-index: 2;
+  right: 12px;
+  bottom: 12px;
+  left: 12px;
+  margin: 0;
+  border: 1px solid var(--screen-line);
+  border-radius: var(--radius-control);
+  padding: 9px 12px;
+  background: var(--screen);
+  color: var(--white);
+  font-size: 14px;
   text-align: center;
 }
 
@@ -699,16 +738,37 @@ h2 {
   padding: 16px 2px 2px;
 }
 
+.capture-settings {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
 .mode-switch,
+.aspect-ratio-controls,
 .gallery-filter {
   display: flex;
+  align-items: center;
   gap: 5px;
   padding: 4px;
   border-radius: 12px;
   background: var(--paper);
 }
 
+.aspect-ratio-controls {
+  gap: 2px;
+}
+
+.aspect-ratio-label {
+  padding: 0 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
 .mode-button,
+.ratio-button,
 .filter-button {
   min-height: 44px;
   padding: 9px 16px;
@@ -719,20 +779,32 @@ h2 {
   font-weight: 700;
 }
 
+.ratio-button {
+  min-width: 44px;
+  padding-inline: 10px;
+}
+
 .mode-button:hover,
+.ratio-button:hover,
 .filter-button:hover {
   background: #e9e2d6;
 }
 
 .mode-button:active,
+.ratio-button:active,
 .filter-button:active {
   transform: translateY(1px);
 }
 
 .mode-button.is-active,
+.ratio-button.is-active,
 .filter-button.is-active {
   background: var(--screen);
   color: var(--white);
+}
+
+.ratio-button.is-active:hover {
+  background: var(--screen);
 }
 
 .capture-action {
@@ -903,6 +975,11 @@ h2 {
   aspect-ratio: 3 / 4;
   object-fit: cover;
   background: var(--screen);
+}
+
+.media-card__preview--photo {
+  aspect-ratio: auto;
+  object-fit: contain;
 }
 
 .media-card__meta {
@@ -1077,6 +1154,35 @@ h2 {
     gap: 20px;
   }
 
+  .camera-panel__controls {
+    align-items: stretch;
+    flex-direction: column;
+    padding: 14px 2px 2px;
+  }
+
+  .capture-settings {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .mode-switch {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .aspect-ratio-controls {
+    justify-content: space-between;
+  }
+
+  .aspect-ratio-label {
+    flex: 1;
+  }
+
+  .capture-action {
+    width: 100%;
+  }
+
   .session-panel {
     padding: 20px;
   }
@@ -1169,32 +1275,12 @@ h2 {
     font-size: 48px;
   }
 
-  .live-view {
-    min-height: 260px;
-  }
-
   .live-view__empty {
-    min-height: 260px;
     padding: 24px;
   }
 
   .camera-panel {
     padding: 10px;
-  }
-
-  .camera-panel__controls {
-    align-items: stretch;
-    flex-direction: column;
-    padding: 14px 2px 2px;
-  }
-
-  .mode-switch {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-  }
-
-  .capture-action {
-    width: 100%;
   }
 
   .camera-setup {
@@ -1220,6 +1306,104 @@ h2 {
     flex: 1;
     justify-content: center;
   }
+}
+
+body.is-camera-immersive {
+  overflow: hidden;
+}
+
+body.is-camera-immersive .site-header,
+body.is-camera-immersive .capture-heading,
+body.is-camera-immersive .session-panel,
+body.is-camera-immersive .gallery-section,
+body.is-camera-immersive .site-footer,
+body.is-camera-immersive .camera-setup {
+  display: none;
+}
+
+body.is-camera-immersive .capture-main {
+  position: fixed;
+  z-index: 30;
+  inset: 0;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+}
+
+body.is-camera-immersive .capture-layout,
+body.is-camera-immersive .camera-column,
+body.is-camera-immersive .camera-panel {
+  width: 100%;
+  height: 100%;
+}
+
+body.is-camera-immersive .capture-layout {
+  display: block;
+}
+
+body.is-camera-immersive .camera-panel {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 12px;
+  border: 0;
+  border-radius: 0;
+  padding: calc(env(safe-area-inset-top) + 10px) 12px calc(env(safe-area-inset-bottom) + 12px);
+  background: var(--screen);
+}
+
+body.is-camera-immersive .live-view {
+  width: min(100%, var(--camera-frame-width, 300px));
+  flex: 0 1 auto;
+}
+
+body.is-camera-immersive .camera-panel__controls {
+  width: min(100%, 560px);
+  flex-direction: column;
+  align-items: stretch;
+  align-self: center;
+  padding: 0;
+}
+
+body.is-camera-immersive .capture-settings {
+  justify-content: space-between;
+  gap: 8px;
+}
+
+body.is-camera-immersive .mode-switch {
+  flex: 1;
+}
+
+body.is-camera-immersive .mode-button {
+  flex: 1;
+  padding-inline: 8px;
+}
+
+body.is-camera-immersive .aspect-ratio-controls {
+  gap: 1px;
+}
+
+body.is-camera-immersive .aspect-ratio-label {
+  padding-inline: 5px;
+  font-size: 12px;
+}
+
+body.is-camera-immersive .ratio-button {
+  min-width: 44px;
+  padding-inline: 7px;
+}
+
+@media (max-width: 420px) {
+  body.is-camera-immersive .aspect-ratio-label {
+    display: none;
+  }
+}
+
+body.is-camera-immersive .capture-action {
+  min-height: 54px;
+  width: 100%;
 }
 
 @media (prefers-reduced-motion: reduce) {
