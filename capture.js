@@ -6,11 +6,17 @@ const STORE_NAME = "media";
 const cameraPreview = document.querySelector("#camera-preview");
 const cameraEmpty = document.querySelector("#camera-empty");
 const cameraToggle = document.querySelector("#camera-toggle");
+const cameraTools = document.querySelector("#camera-tools");
+const cameraExit = document.querySelector("#camera-exit");
+const cameraSwitch = document.querySelector("#camera-switch");
+const liveView = document.querySelector("#live-view");
+const cameraLiveStatus = document.querySelector("#camera-live-status");
 const cameraStatus = document.querySelector("#camera-status");
 const cameraError = document.querySelector("#camera-error");
 const captureAction = document.querySelector("#capture-action");
 const photoMode = document.querySelector("#photo-mode");
 const videoMode = document.querySelector("#video-mode");
+const aspectRatioControls = document.querySelector("#aspect-ratio-controls");
 const recordingIndicator = document.querySelector("#recording-indicator");
 const galleryGrid = document.querySelector("#gallery-grid");
 const galleryStatus = document.querySelector("#gallery-status");
@@ -30,6 +36,11 @@ let activeKind = "photo";
 let galleryKind = "photo";
 let objectUrls = [];
 let sessionId;
+let cameraFacingMode = "environment";
+let cameraRequestId = 0;
+let cameraImmersive = false;
+let fullscreenWasEntered = false;
+let photoRatio = { width: 9, height: 16 };
 
 function getSessionId() {
   let sessionId = localStorage.getItem("snapora-session-id");
@@ -96,11 +107,27 @@ function updateQuotas() {
 function setCameraError(message) {
   cameraError.textContent = message;
   cameraError.hidden = !message;
+  syncCameraLiveStatus();
+}
+
+function syncCameraLiveStatus() {
+  if (!cameraImmersive) {
+    cameraLiveStatus.hidden = true;
+    return;
+  }
+  const error = cameraError.hidden ? "" : cameraError.textContent;
+  const status = cameraStatus.textContent;
+  const isTransient = /^(Waiting for|Switching camera|Saving your photo|Photo saved|Recording video|Video saved|Video is not recording|The photo could not|The video could not|Your \d+-(photo|video) limit is full)/.test(status);
+  cameraLiveStatus.textContent = error || status;
+  cameraLiveStatus.hidden = !error && !isTransient;
 }
 
 function describeCameraError(error) {
-  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+  if (!window.isSecureContext) {
     return "Camera access needs a secure connection. Open Snapora over HTTPS and try again.";
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    return "This browser does not support camera access. Try a current browser.";
   }
   if (error?.name === "NotAllowedError" || error?.name === "PermissionDeniedError") {
     return "Camera access was blocked. Allow camera access in your browser settings, then try again.";
@@ -108,47 +135,195 @@ function describeCameraError(error) {
   if (error?.name === "NotFoundError" || error?.name === "DevicesNotFoundError") {
     return "No camera was found on this device. Connect a camera or use another device.";
   }
+  if (error?.name === "OverconstrainedError" || error?.name === "ConstraintNotSatisfiedError") {
+    return "A compatible camera could not be found. Try switching cameras or use another device.";
+  }
   if (error?.name === "NotReadableError" || error?.name === "TrackStartError") {
     return "The camera is in use by another app. Close that app and try again.";
   }
   return "The camera could not start. Check your browser permissions and try again.";
 }
 
+function enterCameraMode() {
+  if (!window.matchMedia("(max-width: 760px)").matches) return;
+
+  cameraImmersive = true;
+  document.body.classList.add("is-camera-immersive");
+  updateCameraFrameSize();
+  syncCameraLiveStatus();
+  if (!document.fullscreenEnabled || !document.documentElement.requestFullscreen) return;
+
+  try {
+    const request = document.documentElement.requestFullscreen();
+    request?.catch(() => {});
+  } catch {
+    // CSS fullscreen remains available when the browser rejects the native request.
+  }
+}
+
+function leaveCameraMode() {
+  cameraImmersive = false;
+  document.body.classList.remove("is-camera-immersive");
+  syncCameraLiveStatus();
+  updateCameraFrameSize();
+  if (document.fullscreenElement && document.exitFullscreen) {
+    const request = document.exitFullscreen();
+    request?.catch(() => {});
+  }
+}
+
+function updateCameraFrameSize() {
+  const viewportHeight = window.visualViewport?.height || window.innerHeight;
+  const immersive = document.body.classList.contains("is-camera-immersive");
+  const maxFrameHeight = immersive
+    ? Math.max(180, viewportHeight - 220)
+    : Math.min(viewportHeight * 0.62, 620);
+  const maxFrameWidth = liveView.parentElement.clientWidth;
+  const ratio = photoRatio.width / photoRatio.height;
+  liveView.style.setProperty("--camera-frame-width", `${Math.min(maxFrameWidth, maxFrameHeight * ratio)}px`);
+}
+
+async function requestBestResolution(track) {
+  const capabilities = track.getCapabilities?.();
+  if (!capabilities?.width?.max || !capabilities?.height?.max || !track.applyConstraints) return "";
+
+  const width = Math.min(capabilities.width.max, 3840);
+  const height = Math.min(capabilities.height.max, 2160);
+  try {
+    await track.applyConstraints({
+      width: { ideal: width },
+      height: { ideal: height },
+    });
+    const settings = track.getSettings?.();
+    return settings?.width && settings?.height ? "" : "Using the camera's current supported resolution. ";
+  } catch {
+    return "Using the camera's current supported resolution. ";
+  }
+}
+
+async function openCamera(facingMode, requestId) {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: {
+      facingMode: { ideal: facingMode },
+      width: { ideal: 3840 },
+      height: { ideal: 2160 },
+    },
+  });
+  if (requestId !== cameraRequestId) {
+    stream.getTracks().forEach((track) => track.stop());
+    return false;
+  }
+
+  const track = stream.getVideoTracks()[0];
+  if (!track) {
+    stream.getTracks().forEach((item) => item.stop());
+    const error = new Error("No video camera track is available.");
+    error.name = "NotFoundError";
+    throw error;
+  }
+  const actualFacingMode = track.getSettings?.().facingMode;
+  if (actualFacingMode && actualFacingMode !== facingMode) {
+    stream.getTracks().forEach((item) => item.stop());
+    const error = new Error("The requested camera is not available.");
+    error.name = "NotFoundError";
+    throw error;
+  }
+
+  cameraStream = stream;
+  cameraFacingMode = facingMode;
+  const resolutionNote = await requestBestResolution(track);
+  if (requestId !== cameraRequestId) {
+    stream.getTracks().forEach((item) => item.stop());
+    cameraStream = null;
+    return false;
+  }
+  cameraPreview.srcObject = stream;
+  cameraPreview.hidden = false;
+  cameraEmpty.hidden = true;
+  await cameraPreview.play();
+  if (requestId !== cameraRequestId) {
+    stream.getTracks().forEach((item) => item.stop());
+    cameraStream = null;
+    cameraPreview.srcObject = null;
+    return false;
+  }
+
+  cameraTools.hidden = false;
+  cameraSwitch.disabled = false;
+  cameraToggle.textContent = "Turn camera off";
+  cameraStatus.textContent = `${resolutionNote}Camera is ready. Choose photo or video.`;
+  setCameraError("");
+  updateQuotas();
+  return true;
+}
+
 async function startCamera() {
   cameraToggle.disabled = true;
   cameraStatus.textContent = "Waiting for camera permission.";
   setCameraError("");
+  enterCameraMode();
+  cameraTools.hidden = false;
+  cameraSwitch.disabled = true;
+  const requestId = ++cameraRequestId;
 
   try {
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       throw new Error("Secure camera access is unavailable.");
     }
-    cameraStream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: { facingMode: { ideal: "environment" } },
-    });
-    cameraPreview.srcObject = cameraStream;
-    cameraPreview.hidden = false;
-    cameraEmpty.hidden = true;
-    cameraToggle.textContent = "Turn camera off";
-    cameraStatus.textContent = "Camera is ready. Choose photo or video.";
-    await cameraPreview.play();
-    updateQuotas();
+    await openCamera(cameraFacingMode, requestId);
   } catch (error) {
+    if (requestId !== cameraRequestId) return;
     cameraStream?.getTracks().forEach((track) => track.stop());
     cameraStream = null;
     cameraPreview.srcObject = null;
     cameraPreview.hidden = true;
     cameraEmpty.hidden = false;
+    cameraTools.hidden = true;
     cameraToggle.textContent = "Allow camera";
     cameraStatus.textContent = "Camera is off.";
+    leaveCameraMode();
     setCameraError(describeCameraError(error));
   } finally {
-    cameraToggle.disabled = false;
+    if (requestId === cameraRequestId) cameraToggle.disabled = false;
+  }
+}
+
+async function switchCamera() {
+  if (!cameraStream || recorder?.state === "recording") return;
+  const nextFacingMode = cameraFacingMode === "environment" ? "user" : "environment";
+  cameraSwitch.disabled = true;
+  captureAction.disabled = true;
+  cameraStatus.textContent = "Switching camera.";
+  setCameraError("");
+  cameraStream.getTracks().forEach((track) => track.stop());
+  cameraStream = null;
+  cameraPreview.srcObject = null;
+  const requestId = ++cameraRequestId;
+
+  try {
+    await openCamera(nextFacingMode, requestId);
+  } catch (error) {
+    if (requestId !== cameraRequestId) return;
+    cameraPreview.hidden = true;
+    cameraEmpty.hidden = false;
+    cameraTools.hidden = true;
+    cameraToggle.textContent = "Allow camera";
+    cameraStatus.textContent = "Camera is off.";
+    leaveCameraMode();
+    setCameraError(describeCameraError(error));
+  } finally {
+    if (requestId === cameraRequestId) {
+      cameraSwitch.disabled = false;
+      updateQuotas();
+    }
   }
 }
 
 function stopCamera() {
+  cameraRequestId += 1;
+  cameraToggle.disabled = false;
+  cameraSwitch.disabled = true;
   if (recorder?.state === "recording") recorder.stop();
   if (cameraStream) {
     cameraStream.getTracks().forEach((track) => track.stop());
@@ -161,8 +336,10 @@ function stopCamera() {
   cameraPreview.srcObject = null;
   cameraPreview.hidden = true;
   cameraEmpty.hidden = false;
+  cameraTools.hidden = true;
   cameraToggle.textContent = "Allow camera";
   cameraStatus.textContent = "Camera is off. Tap Allow camera when you are ready.";
+  leaveCameraMode();
   updateQuotas();
 }
 
@@ -173,7 +350,20 @@ function setMode(kind) {
   videoMode.classList.toggle("is-active", kind === "video");
   photoMode.setAttribute("aria-pressed", String(kind === "photo"));
   videoMode.setAttribute("aria-pressed", String(kind === "video"));
+  aspectRatioControls.hidden = kind !== "photo";
   updateQuotas();
+}
+
+function setPhotoRatio(button) {
+  const [width, height] = button.dataset.ratio.split(":").map(Number);
+  photoRatio = { width, height };
+  liveView.style.setProperty("--camera-aspect", `${width} / ${height}`);
+  updateCameraFrameSize();
+  aspectRatioControls.querySelectorAll(".ratio-button").forEach((option) => {
+    const selected = option === button;
+    option.classList.toggle("is-active", selected);
+    option.setAttribute("aria-pressed", String(selected));
+  });
 }
 
 function addMedia(kind, blob) {
@@ -211,6 +401,104 @@ function addMedia(kind, blob) {
   });
 }
 
+function cropDimensions(width, height) {
+  const targetRatio = photoRatio.width / photoRatio.height;
+  let cropWidth = width;
+  let cropHeight = height;
+  if (width / height > targetRatio) cropWidth = height * targetRatio;
+  else cropHeight = width / targetRatio;
+  return {
+    x: (width - cropWidth) / 2,
+    y: (height - cropHeight) / 2,
+    width: cropWidth,
+    height: cropHeight,
+  };
+}
+
+function canvasToJpeg(canvas) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob?.type === "image/jpeg") resolve(blob);
+      else reject(new Error("The photo could not be created as a JPEG."));
+    }, "image/jpeg", 0.96);
+  });
+}
+
+async function cropToJpeg(source, width, height) {
+  const crop = cropDimensions(width, height);
+  const outputWidth = Math.max(1, Math.floor(crop.width));
+  const outputHeight = Math.max(1, Math.floor(crop.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = outputWidth;
+  canvas.height = outputHeight;
+  const context = canvas.getContext("2d", { alpha: false });
+  if (!context) throw new Error("Photo capture is unavailable.");
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = "high";
+  context.drawImage(
+    source,
+    crop.x,
+    crop.y,
+    crop.width,
+    crop.height,
+    0,
+    0,
+    outputWidth,
+    outputHeight,
+  );
+  return canvasToJpeg(canvas);
+}
+
+async function cropStillPhoto(blob, previewRatio) {
+  if (window.createImageBitmap) {
+    try {
+      const bitmap = await createImageBitmap(blob, { imageOrientation: "from-image" });
+      try {
+        if (Math.abs(bitmap.width / bitmap.height - previewRatio) > 0.02) return null;
+        return await cropToJpeg(bitmap, bitmap.width, bitmap.height);
+      } finally {
+        bitmap.close();
+      }
+    } catch (error) {
+      if (error?.name === "SecurityError") throw error;
+    }
+  }
+
+  const url = URL.createObjectURL(blob);
+  try {
+    const image = new Image();
+    await new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = () => reject(new Error("The camera photo could not be decoded."));
+      image.src = url;
+    });
+    if (Math.abs(image.naturalWidth / image.naturalHeight - previewRatio) > 0.02) return null;
+    return await cropToJpeg(image, image.naturalWidth, image.naturalHeight);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function capturePhotoBlob() {
+  const track = cameraStream?.getVideoTracks()[0];
+  if (track && window.ImageCapture) {
+    try {
+      const photo = await new ImageCapture(track).takePhoto();
+      if (!photo?.type.startsWith("image/")) throw new Error("Still photo capture returned no image.");
+      const previewRatio = cameraPreview.videoWidth / cameraPreview.videoHeight;
+      const croppedPhoto = await cropStillPhoto(photo, previewRatio);
+      if (croppedPhoto) return croppedPhoto;
+    } catch {
+      if (cameraPreview.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) throw new Error("The camera photo could not be captured.");
+    }
+  }
+
+  const width = cameraPreview.videoWidth;
+  const height = cameraPreview.videoHeight;
+  if (!width || !height) throw new Error("The camera preview is not ready yet.");
+  return cropToJpeg(cameraPreview, width, height);
+}
+
 async function takePhoto() {
   if (!cameraStream || cameraPreview.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
     cameraStatus.textContent = "The camera preview is not ready yet. Wait a moment and try again.";
@@ -224,25 +512,24 @@ async function takePhoto() {
 
   captureAction.disabled = true;
   cameraStatus.textContent = "Saving your photo.";
+  setCameraError("");
+  let captured = false;
+  let saved = false;
   try {
-    const canvas = document.createElement("canvas");
-    canvas.width = cameraPreview.videoWidth;
-    canvas.height = cameraPreview.videoHeight;
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("Photo capture is unavailable.");
-    context.drawImage(cameraPreview, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise((resolve, reject) => {
-      canvas.toBlob((result) => {
-        if (result) resolve(result);
-        else reject(new Error("The photo could not be created."));
-      }, "image/jpeg", 0.92);
-    });
+    const blob = await capturePhotoBlob();
+    captured = true;
     await addMedia("photo", blob);
+    saved = true;
     await loadMedia();
     cameraStatus.textContent = `Photo saved. ${currentCount("photo")} of ${PHOTO_LIMIT} photos used.`;
   } catch (error) {
     if (error?.name === "QuotaExceededError") {
       await refreshAfterQuota("photo");
+    } else if (saved) {
+      setStorageError("Your photo was saved, but the gallery could not be refreshed. Reload the page to see it.");
+      cameraStatus.textContent = "Photo saved. Reload the page if it does not appear in the gallery.";
+    } else if (!captured) {
+      cameraStatus.textContent = "The photo could not be captured. Wait for the preview and try again.";
     } else {
       cameraStatus.textContent = "The photo could not be saved. Check available browser storage and try again.";
     }
@@ -394,7 +681,9 @@ function renderGallery() {
       preview.height = 960;
       preview.setAttribute("aria-label", "Captured video");
     }
-    preview.className = "media-card__preview";
+    preview.className = item.kind === "photo"
+      ? "media-card__preview media-card__preview--photo"
+      : "media-card__preview";
     preview.src = url;
 
     const meta = document.createElement("div");
@@ -485,8 +774,14 @@ cameraToggle.addEventListener("click", () => {
   else startCamera();
 });
 
+cameraExit.addEventListener("click", stopCamera);
+cameraSwitch.addEventListener("click", switchCamera);
 photoMode.addEventListener("click", () => setMode("photo"));
 videoMode.addEventListener("click", () => setMode("video"));
+aspectRatioControls.addEventListener("click", (event) => {
+  const button = event.target.closest(".ratio-button");
+  if (button) setPhotoRatio(button);
+});
 captureAction.addEventListener("click", () => {
   if (recorder?.state === "recording") recorder.stop();
   else if (activeKind === "photo") takePhoto();
@@ -495,6 +790,25 @@ captureAction.addEventListener("click", () => {
 showPhotos.addEventListener("click", () => setGalleryKind("photo"));
 showVideos.addEventListener("click", () => setGalleryKind("video"));
 deleteSelected.addEventListener("click", removeSelected);
+
+document.addEventListener("fullscreenchange", () => {
+  if (document.fullscreenElement && cameraImmersive) {
+    fullscreenWasEntered = true;
+  } else if (document.fullscreenElement && !cameraImmersive) {
+    document.exitFullscreen?.().catch(() => {});
+  } else if (!document.fullscreenElement && fullscreenWasEntered) {
+    fullscreenWasEntered = false;
+    cameraImmersive = false;
+    document.body.classList.remove("is-camera-immersive");
+    syncCameraLiveStatus();
+  }
+});
+
+const cameraStatusObserver = new MutationObserver(syncCameraLiveStatus);
+cameraStatusObserver.observe(cameraStatus, { childList: true, characterData: true, subtree: true });
+
+window.addEventListener("resize", updateCameraFrameSize);
+window.visualViewport?.addEventListener("resize", updateCameraFrameSize);
 
 async function initialize() {
   try {
@@ -509,6 +823,7 @@ async function initialize() {
     setStorageError(error?.message || "Local storage is unavailable. Try another browser.");
     cameraToggle.disabled = true;
   }
+  updateCameraFrameSize();
   updateQuotas();
 }
 
