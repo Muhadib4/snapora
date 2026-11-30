@@ -36,6 +36,7 @@ let selectedMedia = new Set();
 let activeKind = "photo";
 let photoCaptureInProgress = false;
 let photoCooldownUntil = 0;
+let photoCooldownTimer = 0;
 let galleryKind = "photo";
 let objectUrls = [];
 let sessionId;
@@ -179,10 +180,24 @@ function leaveCameraMode() {
 function updateCameraFrameSize() {
   const viewportHeight = window.visualViewport?.height || window.innerHeight;
   const immersive = document.body.classList.contains("is-camera-immersive");
-  const maxFrameHeight = immersive
-    ? Math.max(180, viewportHeight - 260)
-    : Math.min(viewportHeight * 0.62, 620);
-  const maxFrameWidth = liveView.parentElement.clientWidth;
+  const panel = liveView.parentElement;
+  const panelStyles = window.getComputedStyle(panel);
+  const padLeft = parseFloat(panelStyles.paddingLeft) || 0;
+  const padRight = parseFloat(panelStyles.paddingRight) || 0;
+  const padTop = parseFloat(panelStyles.paddingTop) || 0;
+  const padBottom = parseFloat(panelStyles.paddingBottom) || 0;
+  const maxFrameWidth = Math.max(0, panel.clientWidth - padLeft - padRight);
+
+  let maxFrameHeight;
+  if (immersive) {
+    const controls = panel.querySelector(".camera-panel__controls");
+    const controlsHeight = controls ? controls.offsetHeight : 0;
+    const gap = parseFloat(panelStyles.rowGap || panelStyles.gap) || 12;
+    maxFrameHeight = Math.max(120, viewportHeight - padTop - padBottom - controlsHeight - gap);
+  } else {
+    maxFrameHeight = Math.min(viewportHeight * 0.62, 620);
+  }
+
   const ratio = photoRatio.width / photoRatio.height;
   liveView.style.setProperty("--camera-frame-width", `${Math.min(maxFrameWidth, maxFrameHeight * ratio)}px`);
 }
@@ -502,6 +517,21 @@ async function capturePhotoBlob(targetRatio) {
   return cropToJpeg(cameraPreview, width, height, targetRatio);
 }
 
+function schedulePhotoCooldownUnlock() {
+  window.clearTimeout(photoCooldownTimer);
+  photoCooldownTimer = 0;
+  const remaining = photoCooldownUntil - performance.now();
+  if (remaining <= 0) return;
+  photoCooldownTimer = window.setTimeout(() => {
+    photoCooldownTimer = 0;
+    if (performance.now() < photoCooldownUntil) {
+      schedulePhotoCooldownUnlock();
+      return;
+    }
+    updateQuotas();
+  }, Math.ceil(remaining));
+}
+
 async function takePhoto() {
   if (photoCaptureInProgress || performance.now() < photoCooldownUntil) return;
   if (!cameraStream || cameraPreview.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
@@ -542,8 +572,7 @@ async function takePhoto() {
     }
   } finally {
     photoCaptureInProgress = false;
-    const cooldownRemaining = photoCooldownUntil - performance.now();
-    if (cooldownRemaining > 0) window.setTimeout(updateQuotas, cooldownRemaining);
+    schedulePhotoCooldownUnlock();
     updateQuotas();
   }
 }
@@ -804,6 +833,7 @@ deleteSelected.addEventListener("click", removeSelected);
 document.addEventListener("fullscreenchange", () => {
   if (document.fullscreenElement && cameraImmersive) {
     fullscreenWasEntered = true;
+    updateCameraFrameSize();
   } else if (document.fullscreenElement && !cameraImmersive) {
     document.exitFullscreen?.().catch(() => {});
   } else if (!document.fullscreenElement && fullscreenWasEntered) {
@@ -811,6 +841,7 @@ document.addEventListener("fullscreenchange", () => {
     cameraImmersive = false;
     document.body.classList.remove("is-camera-immersive");
     syncCameraLiveStatus();
+    updateCameraFrameSize();
   }
 });
 
