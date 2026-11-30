@@ -1,5 +1,6 @@
 const PHOTO_LIMIT = 10;
 const VIDEO_LIMIT = 3;
+const PHOTO_COOLDOWN_MS = 600;
 const DATABASE_NAME = "snapora-captures";
 const STORE_NAME = "media";
 
@@ -33,6 +34,8 @@ let recordingChunks = [];
 let media = [];
 let selectedMedia = new Set();
 let activeKind = "photo";
+let photoCaptureInProgress = false;
+let photoCooldownUntil = 0;
 let galleryKind = "photo";
 let objectUrls = [];
 let sessionId;
@@ -100,7 +103,8 @@ function updateQuotas() {
     captureAction.disabled = false;
   } else {
     captureAction.textContent = activeKind === "photo" ? "Take photo" : "Start video";
-    captureAction.disabled = !database || !cameraStream || full;
+    const photoCooldownActive = photoCaptureInProgress || performance.now() < photoCooldownUntil;
+    captureAction.disabled = !database || !cameraStream || full || photoCooldownActive;
   }
 }
 
@@ -176,7 +180,7 @@ function updateCameraFrameSize() {
   const viewportHeight = window.visualViewport?.height || window.innerHeight;
   const immersive = document.body.classList.contains("is-camera-immersive");
   const maxFrameHeight = immersive
-    ? Math.max(180, viewportHeight - 220)
+    ? Math.max(180, viewportHeight - 260)
     : Math.min(viewportHeight * 0.62, 620);
   const maxFrameWidth = liveView.parentElement.clientWidth;
   const ratio = photoRatio.width / photoRatio.height;
@@ -401,8 +405,7 @@ function addMedia(kind, blob) {
   });
 }
 
-function cropDimensions(width, height) {
-  const targetRatio = photoRatio.width / photoRatio.height;
+function cropDimensions(width, height, targetRatio) {
   let cropWidth = width;
   let cropHeight = height;
   if (width / height > targetRatio) cropWidth = height * targetRatio;
@@ -424,8 +427,8 @@ function canvasToJpeg(canvas) {
   });
 }
 
-async function cropToJpeg(source, width, height) {
-  const crop = cropDimensions(width, height);
+async function cropToJpeg(source, width, height, targetRatio) {
+  const crop = cropDimensions(width, height, targetRatio);
   const outputWidth = Math.max(1, Math.floor(crop.width));
   const outputHeight = Math.max(1, Math.floor(crop.height));
   const canvas = document.createElement("canvas");
@@ -449,13 +452,13 @@ async function cropToJpeg(source, width, height) {
   return canvasToJpeg(canvas);
 }
 
-async function cropStillPhoto(blob, previewRatio) {
+async function cropStillPhoto(blob, previewRatio, targetRatio) {
   if (window.createImageBitmap) {
     try {
       const bitmap = await createImageBitmap(blob, { imageOrientation: "from-image" });
       try {
         if (Math.abs(bitmap.width / bitmap.height - previewRatio) > 0.02) return null;
-        return await cropToJpeg(bitmap, bitmap.width, bitmap.height);
+        return await cropToJpeg(bitmap, bitmap.width, bitmap.height, targetRatio);
       } finally {
         bitmap.close();
       }
@@ -473,20 +476,20 @@ async function cropStillPhoto(blob, previewRatio) {
       image.src = url;
     });
     if (Math.abs(image.naturalWidth / image.naturalHeight - previewRatio) > 0.02) return null;
-    return await cropToJpeg(image, image.naturalWidth, image.naturalHeight);
+    return await cropToJpeg(image, image.naturalWidth, image.naturalHeight, targetRatio);
   } finally {
     URL.revokeObjectURL(url);
   }
 }
 
-async function capturePhotoBlob() {
+async function capturePhotoBlob(targetRatio) {
   const track = cameraStream?.getVideoTracks()[0];
   if (track && window.ImageCapture) {
     try {
       const photo = await new ImageCapture(track).takePhoto();
       if (!photo?.type.startsWith("image/")) throw new Error("Still photo capture returned no image.");
       const previewRatio = cameraPreview.videoWidth / cameraPreview.videoHeight;
-      const croppedPhoto = await cropStillPhoto(photo, previewRatio);
+      const croppedPhoto = await cropStillPhoto(photo, previewRatio, targetRatio);
       if (croppedPhoto) return croppedPhoto;
     } catch {
       if (cameraPreview.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) throw new Error("The camera photo could not be captured.");
@@ -496,10 +499,11 @@ async function capturePhotoBlob() {
   const width = cameraPreview.videoWidth;
   const height = cameraPreview.videoHeight;
   if (!width || !height) throw new Error("The camera preview is not ready yet.");
-  return cropToJpeg(cameraPreview, width, height);
+  return cropToJpeg(cameraPreview, width, height, targetRatio);
 }
 
 async function takePhoto() {
+  if (photoCaptureInProgress || performance.now() < photoCooldownUntil) return;
   if (!cameraStream || cameraPreview.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
     cameraStatus.textContent = "The camera preview is not ready yet. Wait a moment and try again.";
     return;
@@ -511,12 +515,15 @@ async function takePhoto() {
   }
 
   captureAction.disabled = true;
+  photoCaptureInProgress = true;
+  photoCooldownUntil = performance.now() + PHOTO_COOLDOWN_MS;
+  const targetRatio = photoRatio.width / photoRatio.height;
   cameraStatus.textContent = "Saving your photo.";
   setCameraError("");
   let captured = false;
   let saved = false;
   try {
-    const blob = await capturePhotoBlob();
+    const blob = await capturePhotoBlob(targetRatio);
     captured = true;
     await addMedia("photo", blob);
     saved = true;
@@ -534,6 +541,9 @@ async function takePhoto() {
       cameraStatus.textContent = "The photo could not be saved. Check available browser storage and try again.";
     }
   } finally {
+    photoCaptureInProgress = false;
+    const cooldownRemaining = photoCooldownUntil - performance.now();
+    if (cooldownRemaining > 0) window.setTimeout(updateQuotas, cooldownRemaining);
     updateQuotas();
   }
 }

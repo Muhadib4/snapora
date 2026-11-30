@@ -1344,13 +1344,14 @@ body.is-camera-immersive .capture-layout {
 }
 
 body.is-camera-immersive .camera-panel {
+  --camera-notice-clearance: 72px;
   display: flex;
   flex-direction: column;
   justify-content: center;
   gap: 12px;
   border: 0;
   border-radius: 0;
-  padding: calc(env(safe-area-inset-top) + 10px) 12px calc(env(safe-area-inset-bottom) + 12px);
+  padding: calc(env(safe-area-inset-top) + 10px) 12px calc(env(safe-area-inset-bottom) + 12px + var(--camera-notice-clearance));
   background: var(--screen);
 }
 
@@ -1368,6 +1369,8 @@ body.is-camera-immersive .camera-panel__controls {
 }
 
 body.is-camera-immersive .capture-settings {
+  align-items: center;
+  flex-direction: row;
   justify-content: space-between;
   gap: 8px;
 }
