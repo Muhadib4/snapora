@@ -22,51 +22,33 @@
       <section class="capture-heading" aria-labelledby="capture-title">
         <p class="section-kicker">Your event booth</p>
         <h1 id="capture-title">Capture this <span class="serif-accent">moment.</span></h1>
-        <p>Allow camera access when you are ready. Snapora does not open your camera until you ask.</p>
+        <p>Photos and videos open in your phone camera and save to this device.</p>
       </section>
 
       <section class="capture-layout" aria-label="Camera and your captures">
         <div class="camera-column">
           <div class="camera-panel">
-            <div class="live-view" id="live-view">
-              <div class="camera-tools" id="camera-tools" hidden>
-                <button class="button button--secondary" id="camera-exit" type="button">Exit camera</button>
-                <button class="button button--secondary" id="camera-switch" type="button" aria-label="Switch between front and back camera">Switch camera</button>
-              </div>
-              <video id="camera-preview" class="live-view__video" width="720" height="960" autoplay muted playsinline aria-label="Live camera preview" hidden></video>
+            <div class="capture-stage" id="capture-stage">
+              <img id="stage-photo" class="capture-stage__media" width="720" height="960" alt="Most recent captured photo" hidden>
+              <video id="stage-video" class="capture-stage__media" width="720" height="960" controls muted playsinline aria-label="Most recent captured video" hidden></video>
               <div id="camera-empty" class="live-view__empty">
                 <span class="live-view__corners" aria-hidden="true"></span>
-                <p>Camera preview appears here</p>
+                <p>Tap Take photo or Record video</p>
               </div>
               <div class="shutter-flash" id="shutter-flash" aria-hidden="true"></div>
-              <p class="camera-live-status" id="camera-live-status" role="status" aria-live="polite" hidden></p>
-              <div class="zoom-controls" id="zoom-controls" role="group" aria-label="Camera zoom" hidden>
-                <button class="zoom-button" type="button" data-zoom="0.6" aria-pressed="false">0.6x</button>
-                <button class="zoom-button is-active" type="button" data-zoom="1" aria-pressed="true">1x</button>
-                <button class="zoom-button" type="button" data-zoom="2" aria-pressed="false">2x</button>
-              </div>
-              <span id="recording-indicator" class="recording-indicator" hidden>Recording</span>
             </div>
             <div class="camera-panel__controls">
-              <div class="capture-settings">
-                <div class="mode-switch" role="group" aria-label="Capture type">
-                  <button class="mode-button is-active" id="photo-mode" type="button" aria-pressed="true">Photo</button>
-                  <button class="mode-button" id="video-mode" type="button" aria-pressed="false">Video</button>
-                </div>
-                <div class="aspect-ratio-controls" id="aspect-ratio-controls" role="group" aria-label="Photo aspect ratio">
-                  <span class="aspect-ratio-label">Photo shape</span>
-                  <button class="ratio-button is-active" type="button" data-ratio="9:16" aria-label="9 by 16 portrait" aria-pressed="true">9:16</button>
-                  <button class="ratio-button" type="button" data-ratio="3:4" aria-label="3 by 4 portrait" aria-pressed="false">3:4</button>
-                  <button class="ratio-button" type="button" data-ratio="1:1" aria-label="Square" aria-pressed="false">1:1</button>
-                </div>
+              <div class="mode-switch" role="group" aria-label="Capture type">
+                <button class="mode-button is-active" id="photo-mode" type="button" aria-pressed="true">Photo</button>
+                <button class="mode-button" id="video-mode" type="button" aria-pressed="false">Video</button>
               </div>
-              <div class="filter-strip" id="filter-strip" role="group" aria-label="Photo filters"></div>
               <button class="button button--primary capture-action" id="capture-action" type="button" disabled>Take photo</button>
             </div>
+            <input class="visually-hidden" id="photo-input" type="file" accept="image/*" capture="environment" aria-label="Take photo with device camera">
+            <input class="visually-hidden" id="video-input" type="file" accept="video/*" capture="environment" aria-label="Record video with device camera">
           </div>
           <div class="camera-setup">
-            <button class="button button--secondary" id="camera-toggle" type="button">Allow camera</button>
-            <p id="camera-status" class="status-text" role="status" aria-live="polite">Camera is off. Tap Allow camera when you are ready.</p>
+            <p id="camera-status" class="status-text" role="status" aria-live="polite">Loading local storage.</p>
             <p id="camera-error" class="error-message" role="alert" hidden></p>
           </div>
         </div>
