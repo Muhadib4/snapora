@@ -676,6 +676,15 @@ h2 {
   text-align: center;
 }
 
+.live-view__empty .button {
+  background: var(--white);
+  color: var(--ink);
+}
+
+.live-view__empty .button:hover {
+  background: var(--paper-deep);
+}
+
 .live-view__empty p {
   margin: 0;
   font-size: 15px;

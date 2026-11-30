@@ -3,9 +3,9 @@ const VIDEO_LIMIT = 3;
 const DATABASE_NAME = "snapora-captures";
 const STORE_NAME = "media";
 
-const stagePhoto = document.querySelector("#stage-photo");
-const stageVideo = document.querySelector("#stage-video");
+const cameraPreview = document.querySelector("#camera-preview");
 const cameraEmpty = document.querySelector("#camera-empty");
+const enablePreview = document.querySelector("#enable-preview");
 const shutterFlash = document.querySelector("#shutter-flash");
 const cameraStatus = document.querySelector("#camera-status");
 const cameraError = document.querySelector("#camera-error");
@@ -22,13 +22,17 @@ const showPhotos = document.querySelector("#show-photos");
 const showVideos = document.querySelector("#show-videos");
 
 let database;
+let previewStream = null;
+let previewRequestId = 0;
+let previewEnabled = true;
+let awaitingExternalCamera = false;
+let resumePreviewTimer = 0;
 let media = [];
 let selectedMedia = new Set();
 let activeKind = "photo";
 let galleryKind = "photo";
 let captureInProgress = false;
 let objectUrls = [];
-let stageObjectUrl = null;
 let sessionId;
 let shutterAudioContext = null;
 let shutterFlashTimer = 0;
@@ -77,6 +81,50 @@ function currentCount(kind) {
 function setCameraError(message) {
   cameraError.textContent = message;
   cameraError.hidden = !message;
+}
+
+function stopPreviewStream() {
+  previewRequestId += 1;
+  if (previewStream) {
+    previewStream.getTracks().forEach((track) => track.stop());
+    previewStream = null;
+  }
+  cameraPreview.srcObject = null;
+  cameraPreview.hidden = true;
+  cameraEmpty.hidden = false;
+}
+
+async function startPreviewStream() {
+  if (awaitingExternalCamera || document.visibilityState === "hidden") return;
+  if (previewStream) return;
+  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+    enablePreview.hidden = true;
+    return;
+  }
+
+  const requestId = ++previewRequestId;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: "environment" } },
+    });
+    if (requestId !== previewRequestId || awaitingExternalCamera || document.visibilityState === "hidden") {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+
+    previewStream = stream;
+    previewEnabled = true;
+    cameraPreview.srcObject = stream;
+    cameraPreview.hidden = false;
+    cameraEmpty.hidden = true;
+    enablePreview.hidden = true;
+    await cameraPreview.play();
+  } catch {
+    if (requestId !== previewRequestId) return;
+    stopPreviewStream();
+    enablePreview.hidden = false;
+  }
 }
 
 function updateQuotas() {
@@ -197,45 +245,17 @@ function addMedia(kind, blob) {
   });
 }
 
-function updateStagePreview() {
-  if (stageObjectUrl) {
-    URL.revokeObjectURL(stageObjectUrl);
-    stageObjectUrl = null;
-  }
+async function handleCapturedFile(kind, file) {
+  window.clearTimeout(resumePreviewTimer);
+  awaitingExternalCamera = false;
 
-  const sorted = [...media].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  const latest = sorted[sorted.length - 1];
-
-  if (!latest) {
-    stagePhoto.hidden = true;
-    stagePhoto.removeAttribute("src");
-    stageVideo.hidden = true;
-    stageVideo.removeAttribute("src");
-    cameraEmpty.hidden = false;
+  if (!file) {
+    if (previewEnabled) startPreviewStream();
     return;
   }
-
-  const url = URL.createObjectURL(latest.blob);
-  stageObjectUrl = url;
-  cameraEmpty.hidden = true;
-
-  if (latest.kind === "photo") {
-    stageVideo.hidden = true;
-    stageVideo.removeAttribute("src");
-    stagePhoto.src = url;
-    stagePhoto.hidden = false;
-  } else {
-    stagePhoto.hidden = true;
-    stagePhoto.removeAttribute("src");
-    stageVideo.src = url;
-    stageVideo.hidden = false;
-  }
-}
-
-async function handleCapturedFile(kind, file) {
-  if (!file) return;
   if (!isValidMediaFile(file, kind)) {
     setCameraError(kind === "photo" ? "Select an image from your camera." : "Select a video from your camera.");
+    if (previewEnabled) startPreviewStream();
     return;
   }
 
@@ -245,6 +265,7 @@ async function handleCapturedFile(kind, file) {
       ? "Your 10-photo limit is full. Delete a photo to make room."
       : "Your 3-video limit is full. Delete a video to make room.";
     updateQuotas();
+    if (previewEnabled) startPreviewStream();
     return;
   }
 
@@ -286,6 +307,7 @@ async function handleCapturedFile(kind, file) {
   } finally {
     captureInProgress = false;
     updateQuotas();
+    if (previewEnabled) startPreviewStream();
   }
 }
 
@@ -300,9 +322,25 @@ function openDeviceCamera() {
     return;
   }
   setCameraError("");
+  awaitingExternalCamera = true;
+  stopPreviewStream();
   const input = activeKind === "photo" ? photoInput : videoInput;
   input.value = "";
   input.click();
+}
+
+function schedulePreviewResume() {
+  if (document.visibilityState === "hidden") {
+    window.clearTimeout(resumePreviewTimer);
+    stopPreviewStream();
+    return;
+  }
+  if (!previewEnabled) return;
+  window.clearTimeout(resumePreviewTimer);
+  resumePreviewTimer = window.setTimeout(() => {
+    awaitingExternalCamera = false;
+    startPreviewStream();
+  }, 250);
 }
 
 function setGalleryKind(kind) {
@@ -317,10 +355,6 @@ function setGalleryKind(kind) {
 function revokeObjectUrls() {
   objectUrls.forEach((url) => URL.revokeObjectURL(url));
   objectUrls = [];
-  if (stageObjectUrl) {
-    URL.revokeObjectURL(stageObjectUrl);
-    stageObjectUrl = null;
-  }
 }
 
 function fileExtension(type, kind) {
@@ -334,8 +368,7 @@ function fileExtension(type, kind) {
 }
 
 function renderGallery() {
-  objectUrls.forEach((url) => URL.revokeObjectURL(url));
-  objectUrls = [];
+  revokeObjectUrls();
   galleryGrid.replaceChildren();
   const entries = media
     .filter((item) => item.kind === galleryKind)
@@ -420,7 +453,6 @@ async function loadMedia() {
   const items = await storeRequest("readonly", (store) => store.getAll());
   media = items.filter((item) => item.sessionId === sessionId);
   updateQuotas();
-  updateStagePreview();
   renderGallery();
 }
 
@@ -459,6 +491,10 @@ async function refreshAfterQuota(kind) {
 
 photoMode.addEventListener("click", () => setMode("photo"));
 videoMode.addEventListener("click", () => setMode("video"));
+enablePreview.addEventListener("click", () => {
+  previewEnabled = true;
+  startPreviewStream();
+});
 captureAction.addEventListener("click", openDeviceCamera);
 photoInput.addEventListener("change", (event) => {
   const file = event.target.files?.[0];
@@ -473,6 +509,8 @@ videoInput.addEventListener("change", (event) => {
 showPhotos.addEventListener("click", () => setGalleryKind("photo"));
 showVideos.addEventListener("click", () => setGalleryKind("video"));
 deleteSelected.addEventListener("click", removeSelected);
+document.addEventListener("visibilitychange", schedulePreviewResume);
+window.addEventListener("focus", schedulePreviewResume);
 
 async function initialize() {
   try {
@@ -489,8 +527,13 @@ async function initialize() {
     cameraStatus.textContent = "Local storage is unavailable.";
   }
   updateQuotas();
+  startPreviewStream();
 }
 
-window.addEventListener("pagehide", revokeObjectUrls);
+window.addEventListener("pagehide", () => {
+  window.clearTimeout(resumePreviewTimer);
+  stopPreviewStream();
+  revokeObjectUrls();
+});
 
 initialize();

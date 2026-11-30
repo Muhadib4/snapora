@@ -27,11 +27,10 @@
         <div class="camera-column">
           <div class="camera-panel">
             <div class="capture-stage" id="capture-stage">
-              <img id="stage-photo" class="capture-stage__media" width="720" height="960" alt="Most recent captured photo" hidden>
-              <video id="stage-video" class="capture-stage__media" width="720" height="960" controls muted playsinline aria-label="Most recent captured video" hidden></video>
+              <video id="camera-preview" class="capture-stage__media" width="720" height="960" autoplay muted playsinline aria-label="Live camera preview" hidden></video>
               <div id="camera-empty" class="live-view__empty">
                 <span class="live-view__corners" aria-hidden="true"></span>
-                <p>Tap Take photo or Record video</p>
+                <button class="button button--secondary" id="enable-preview" type="button" hidden>Enable live preview</button>
               </div>
               <div class="shutter-flash" id="shutter-flash" aria-hidden="true"></div>
             </div>
