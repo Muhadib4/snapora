@@ -140,6 +140,16 @@ button {
   gap: 28px;
 }
 
+.mace-logo {
+  display: block;
+  height: 32px;
+  width: auto;
+  flex-shrink: 0;
+  object-fit: contain;
+  border-radius: 6px;
+  opacity: 0.88;
+}
+
 .nav-link,
 .text-link {
   min-height: 44px;
@@ -1019,6 +1029,10 @@ h2 {
     padding-inline: 14px;
   }
 
+  .mace-logo {
+    height: 26px;
+  }
+
   .hero {
     min-height: auto;
     grid-template-columns: 1fr;
@@ -1170,6 +1184,10 @@ h2 {
   .button--nav {
     padding-inline: 12px;
     font-size: 14px;
+  }
+
+  .mace-logo {
+    height: 22px;
   }
 
   .hero {
