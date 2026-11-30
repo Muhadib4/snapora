@@ -38,7 +38,13 @@
                 <span class="live-view__corners" aria-hidden="true"></span>
                 <p>Camera preview appears here</p>
               </div>
+              <div class="shutter-flash" id="shutter-flash" aria-hidden="true"></div>
               <p class="camera-live-status" id="camera-live-status" role="status" aria-live="polite" hidden></p>
+              <div class="zoom-controls" id="zoom-controls" role="group" aria-label="Camera zoom" hidden>
+                <button class="zoom-button" type="button" data-zoom="0.6" aria-pressed="false">0.6x</button>
+                <button class="zoom-button is-active" type="button" data-zoom="1" aria-pressed="true">1x</button>
+                <button class="zoom-button" type="button" data-zoom="2" aria-pressed="false">2x</button>
+              </div>
               <span id="recording-indicator" class="recording-indicator" hidden>Recording</span>
             </div>
             <div class="camera-panel__controls">
@@ -54,6 +60,7 @@
                   <button class="ratio-button" type="button" data-ratio="1:1" aria-label="Square" aria-pressed="false">1:1</button>
                 </div>
               </div>
+              <div class="filter-strip" id="filter-strip" role="group" aria-label="Photo filters"></div>
               <button class="button button--primary capture-action" id="capture-action" type="button" disabled>Take photo</button>
             </div>
           </div>

@@ -1,8 +1,19 @@
 const PHOTO_LIMIT = 10;
 const VIDEO_LIMIT = 3;
 const PHOTO_COOLDOWN_MS = 600;
+const MAX_DIGITAL_ZOOM = 3;
 const DATABASE_NAME = "snapora-captures";
 const STORE_NAME = "media";
+
+const PHOTO_FILTERS = [
+  { id: "normal", label: "Normal", css: "none" },
+  { id: "vintage", label: "Vintage", css: "sepia(0.36) contrast(1.06) brightness(0.97) saturate(0.88)" },
+  { id: "mono", label: "Mono", css: "grayscale(1) contrast(1.1)" },
+  { id: "cool", label: "Cool", css: "hue-rotate(12deg) saturate(1.08) brightness(1.02) contrast(1.03)" },
+  { id: "warm", label: "Warm", css: "sepia(0.2) saturate(1.16) brightness(1.02)" },
+  { id: "fade", label: "Fade", css: "contrast(0.84) brightness(1.08) saturate(0.82)" },
+  { id: "clear", label: "Clear", css: "contrast(1.14) saturate(1.12) brightness(1.03)" },
+];
 
 const cameraPreview = document.querySelector("#camera-preview");
 const cameraEmpty = document.querySelector("#camera-empty");
@@ -18,6 +29,9 @@ const captureAction = document.querySelector("#capture-action");
 const photoMode = document.querySelector("#photo-mode");
 const videoMode = document.querySelector("#video-mode");
 const aspectRatioControls = document.querySelector("#aspect-ratio-controls");
+const shutterFlash = document.querySelector("#shutter-flash");
+const zoomControls = document.querySelector("#zoom-controls");
+const filterStrip = document.querySelector("#filter-strip");
 const recordingIndicator = document.querySelector("#recording-indicator");
 const galleryGrid = document.querySelector("#gallery-grid");
 const galleryStatus = document.querySelector("#gallery-status");
@@ -45,6 +59,18 @@ let cameraRequestId = 0;
 let cameraImmersive = false;
 let fullscreenWasEntered = false;
 let photoRatio = { width: 9, height: 16 };
+let activeFilterId = "normal";
+let activeZoom = 1;
+let digitalZoom = 1;
+let hardwareZoomRange = null;
+let ultrawideDeviceId = null;
+let standardBackDeviceId = null;
+let activeDeviceId = null;
+let shutterAudioContext = null;
+let shutterFlashTimer = 0;
+const activePointers = new Map();
+let pinchStartDistance = 0;
+let pinchStartZoom = 1;
 
 function getSessionId() {
   let sessionId = localStorage.getItem("snapora-session-id");
@@ -220,14 +246,21 @@ async function requestBestResolution(track) {
   }
 }
 
-async function openCamera(facingMode, requestId) {
+async function openCamera(facingMode, requestId, preferredDeviceId = null) {
+  const videoConstraints = preferredDeviceId
+    ? {
+        deviceId: { exact: preferredDeviceId },
+        width: { ideal: 3840 },
+        height: { ideal: 2160 },
+      }
+    : {
+        facingMode: { ideal: facingMode },
+        width: { ideal: 3840 },
+        height: { ideal: 2160 },
+      };
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: false,
-    video: {
-      facingMode: { ideal: facingMode },
-      width: { ideal: 3840 },
-      height: { ideal: 2160 },
-    },
+    video: videoConstraints,
   });
   if (requestId !== cameraRequestId) {
     stream.getTracks().forEach((track) => track.stop());
@@ -273,6 +306,9 @@ async function openCamera(facingMode, requestId) {
   cameraToggle.textContent = "Turn camera off";
   cameraStatus.textContent = `${resolutionNote}Camera is ready. Choose photo or video.`;
   setCameraError("");
+  await configureZoomForStream(stream, preferredDeviceId);
+  syncPreviewFilter();
+  refreshFilterThumbnails();
   updateQuotas();
   return true;
 }
@@ -356,6 +392,7 @@ function stopCamera() {
   cameraPreview.hidden = true;
   cameraEmpty.hidden = false;
   cameraTools.hidden = true;
+  resetZoomState();
   cameraToggle.textContent = "Allow camera";
   cameraStatus.textContent = "Camera is off. Tap Allow camera when you are ready.";
   leaveCameraMode();
@@ -370,6 +407,9 @@ function setMode(kind) {
   photoMode.setAttribute("aria-pressed", String(kind === "photo"));
   videoMode.setAttribute("aria-pressed", String(kind === "video"));
   aspectRatioControls.hidden = kind !== "photo";
+  filterStrip.hidden = kind !== "photo";
+  syncPreviewFilter();
+  updateCameraFrameSize();
   updateQuotas();
 }
 
@@ -383,6 +423,263 @@ function setPhotoRatio(button) {
     option.classList.toggle("is-active", selected);
     option.setAttribute("aria-pressed", String(selected));
   });
+}
+
+function currentFilter() {
+  return PHOTO_FILTERS.find((item) => item.id === activeFilterId) || PHOTO_FILTERS[0];
+}
+
+function syncPreviewFilter() {
+  cameraPreview.style.filter = activeKind === "photo" ? currentFilter().css : "none";
+}
+
+function renderFilterStrip() {
+  if (!filterStrip) return;
+  filterStrip.replaceChildren();
+  for (const filter of PHOTO_FILTERS) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `filter-chip${filter.id === activeFilterId ? " is-active" : ""}`;
+    button.dataset.filter = filter.id;
+    button.setAttribute("aria-pressed", String(filter.id === activeFilterId));
+
+    const thumb = document.createElement("span");
+    thumb.className = "filter-chip__thumb";
+    thumb.setAttribute("aria-hidden", "true");
+    thumb.style.filter = filter.css;
+
+    const name = document.createElement("span");
+    name.className = "filter-chip__name";
+    name.textContent = filter.label;
+
+    button.append(thumb, name);
+    filterStrip.append(button);
+  }
+}
+
+function refreshFilterThumbnails() {
+  if (!filterStrip || !cameraPreview.videoWidth || !cameraPreview.videoHeight) return;
+  const size = 72;
+  const side = Math.min(cameraPreview.videoWidth, cameraPreview.videoHeight);
+  const sx = (cameraPreview.videoWidth - side) / 2;
+  const sy = (cameraPreview.videoHeight - side) / 2;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const context = canvas.getContext("2d", { alpha: false });
+  if (!context) return;
+  context.drawImage(cameraPreview, sx, sy, side, side, 0, 0, size, size);
+  const dataUrl = canvas.toDataURL("image/jpeg", 0.72);
+  filterStrip.querySelectorAll(".filter-chip__thumb").forEach((thumb) => {
+    thumb.style.backgroundImage = `url("${dataUrl}")`;
+  });
+}
+
+function setPhotoFilter(filterId) {
+  if (!PHOTO_FILTERS.some((item) => item.id === filterId)) return;
+  activeFilterId = filterId;
+  filterStrip?.querySelectorAll(".filter-chip").forEach((button) => {
+    const selected = button.dataset.filter === filterId;
+    button.classList.toggle("is-active", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  });
+  syncPreviewFilter();
+}
+
+function resetZoomState() {
+  activeZoom = 1;
+  digitalZoom = 1;
+  hardwareZoomRange = null;
+  ultrawideDeviceId = null;
+  standardBackDeviceId = null;
+  activeDeviceId = null;
+  activePointers.clear();
+  pinchStartDistance = 0;
+  liveView.classList.remove("has-zoom");
+  liveView.style.setProperty("--camera-digital-zoom", "1");
+  if (zoomControls) zoomControls.hidden = true;
+}
+
+function updateZoomButtons() {
+  if (!zoomControls) return;
+  zoomControls.querySelectorAll(".zoom-button").forEach((button) => {
+    const preset = Number(button.dataset.zoom);
+    const active = Math.abs(activeZoom - preset) < 0.08;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+}
+
+async function detectUltrawideDevice(currentDeviceId) {
+  if (cameraFacingMode !== "environment" || !navigator.mediaDevices?.enumerateDevices) return null;
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const match = devices.find(
+      (device) =>
+        device.kind === "videoinput" &&
+        device.deviceId &&
+        device.deviceId !== currentDeviceId &&
+        /ultra\s*-?\s*wide|0\.6|0\.5|wide\s*angle/i.test(device.label || ""),
+    );
+    return match?.deviceId || null;
+  } catch {
+    return null;
+  }
+}
+
+async function configureZoomForStream(stream, preferredDeviceId) {
+  const track = stream.getVideoTracks()[0];
+  const caps = track?.getCapabilities?.();
+  hardwareZoomRange =
+    caps?.zoom && typeof caps.zoom.min === "number" && typeof caps.zoom.max === "number"
+      ? caps.zoom
+      : null;
+  activeDeviceId = track?.getSettings?.()?.deviceId || null;
+
+  if (!preferredDeviceId) {
+    standardBackDeviceId = cameraFacingMode === "environment" ? activeDeviceId : null;
+    ultrawideDeviceId = await detectUltrawideDevice(activeDeviceId);
+  }
+
+  const supportsUltrawide = Boolean(
+    (hardwareZoomRange && hardwareZoomRange.min <= 0.6) ||
+      (cameraFacingMode === "environment" && ultrawideDeviceId),
+  );
+
+  const btn06 = zoomControls?.querySelector('[data-zoom="0.6"]');
+  if (btn06) {
+    btn06.disabled = !supportsUltrawide;
+    btn06.title = supportsUltrawide ? "0.6x ultra-wide" : "Ultra-wide camera unavailable";
+    btn06.setAttribute(
+      "aria-label",
+      supportsUltrawide ? "0.6x ultra-wide zoom" : "0.6x ultra-wide unavailable on this camera",
+    );
+  }
+
+  activeZoom = activeDeviceId && activeDeviceId === ultrawideDeviceId ? 0.6 : 1;
+  digitalZoom = 1;
+  liveView.style.setProperty("--camera-digital-zoom", "1");
+  liveView.classList.add("has-zoom");
+  if (zoomControls) zoomControls.hidden = false;
+  updateZoomButtons();
+}
+
+async function switchCameraDevice(deviceId) {
+  if (!cameraStream || recorder?.state === "recording") return;
+  cameraStream.getTracks().forEach((track) => track.stop());
+  cameraStream = null;
+  cameraPreview.srcObject = null;
+  const requestId = ++cameraRequestId;
+  try {
+    await openCamera(cameraFacingMode, requestId, deviceId);
+  } catch (error) {
+    if (requestId !== cameraRequestId) return;
+    if (deviceId === ultrawideDeviceId) {
+      ultrawideDeviceId = null;
+      const btn06 = zoomControls?.querySelector('[data-zoom="0.6"]');
+      if (btn06) {
+        btn06.disabled = true;
+        btn06.title = "Ultra-wide camera unavailable";
+        btn06.setAttribute("aria-label", "0.6x ultra-wide unavailable on this camera");
+      }
+      if (standardBackDeviceId) {
+        try {
+          await openCamera(cameraFacingMode, requestId, standardBackDeviceId);
+          return;
+        } catch {
+          // Fall through to standard error reporting if reopening also fails.
+        }
+      }
+    }
+    setCameraError(describeCameraError(error));
+  }
+}
+
+function setZoom(targetZoom, { fromPinch = false } = {}) {
+  if (!cameraStream) return;
+  const supportsUltrawide = Boolean(
+    (hardwareZoomRange && hardwareZoomRange.min <= 0.6) ||
+      (cameraFacingMode === "environment" && ultrawideDeviceId),
+  );
+  const minZoom = hardwareZoomRange && hardwareZoomRange.min < 1
+    ? hardwareZoomRange.min
+    : supportsUltrawide
+      ? 0.6
+      : 1;
+  const maxZoom = Math.max(MAX_DIGITAL_ZOOM, hardwareZoomRange?.max || 1);
+  const clamped = Math.min(maxZoom, Math.max(minZoom, targetZoom));
+
+  if (!fromPinch && clamped <= 0.6 && ultrawideDeviceId && (!hardwareZoomRange || hardwareZoomRange.min > 0.6)) {
+    if (activeDeviceId !== ultrawideDeviceId) {
+      switchCameraDevice(ultrawideDeviceId);
+      return;
+    }
+  } else if (!fromPinch && clamped >= 1 && activeDeviceId === ultrawideDeviceId && standardBackDeviceId) {
+    switchCameraDevice(standardBackDeviceId);
+    return;
+  }
+
+  const track = cameraStream.getVideoTracks()[0];
+  if (hardwareZoomRange && track?.applyConstraints) {
+    const hwTarget = Math.min(Math.max(clamped, hardwareZoomRange.min), hardwareZoomRange.max);
+    track.applyConstraints({ advanced: [{ zoom: hwTarget }] }).catch(() => {});
+    digitalZoom = clamped > hwTarget ? clamped / hwTarget : 1;
+  } else {
+    digitalZoom = Math.max(1, clamped);
+  }
+
+  activeZoom = clamped;
+  liveView.style.setProperty("--camera-digital-zoom", String(digitalZoom));
+  updateZoomButtons();
+}
+
+function playShutterSound() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!shutterAudioContext) shutterAudioContext = new AudioCtx();
+    if (shutterAudioContext.state === "suspended") shutterAudioContext.resume().catch(() => {});
+
+    const now = shutterAudioContext.currentTime;
+    const duration = 0.035;
+    const bufferSize = Math.floor(shutterAudioContext.sampleRate * duration);
+    const buffer = shutterAudioContext.createBuffer(1, bufferSize, shutterAudioContext.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i += 1) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * 0.28));
+    }
+
+    const noise = shutterAudioContext.createBufferSource();
+    noise.buffer = buffer;
+
+    const filter = shutterAudioContext.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.frequency.setValueAtTime(1800, now);
+    filter.Q.setValueAtTime(1.2, now);
+
+    const gain = shutterAudioContext.createGain();
+    gain.gain.setValueAtTime(0.28, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(shutterAudioContext.destination);
+    noise.start(now);
+    noise.stop(now + duration);
+  } catch {
+    // Audio feedback is optional and must never block capture.
+  }
+}
+
+function triggerShutterFlash() {
+  if (!shutterFlash) return;
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  window.clearTimeout(shutterFlashTimer);
+  shutterFlash.classList.add("is-flashing");
+  void shutterFlash.offsetWidth;
+  shutterFlashTimer = window.setTimeout(() => {
+    shutterFlash.classList.remove("is-flashing");
+  }, 16);
 }
 
 function addMedia(kind, blob) {
@@ -420,11 +717,14 @@ function addMedia(kind, blob) {
   });
 }
 
-function cropDimensions(width, height, targetRatio) {
+function cropDimensions(width, height, targetRatio, zoom = 1) {
   let cropWidth = width;
   let cropHeight = height;
   if (width / height > targetRatio) cropWidth = height * targetRatio;
   else cropHeight = width / targetRatio;
+  const safeZoom = Math.max(1, zoom);
+  cropWidth /= safeZoom;
+  cropHeight /= safeZoom;
   return {
     x: (width - cropWidth) / 2,
     y: (height - cropHeight) / 2,
@@ -442,8 +742,75 @@ function canvasToJpeg(canvas) {
   });
 }
 
-async function cropToJpeg(source, width, height, targetRatio) {
-  const crop = cropDimensions(width, height, targetRatio);
+function supportsCanvasFilter(context) {
+  if (!("filter" in context)) return false;
+  try {
+    context.filter = "grayscale(1)";
+    const supported = context.filter === "grayscale(1)";
+    context.filter = "none";
+    return supported;
+  } catch {
+    return false;
+  }
+}
+
+function applyPixelFilterFallback(context, width, height, filterCss) {
+  if (!filterCss || filterCss === "none") return;
+  try {
+    const imageData = context.getImageData(0, 0, width, height);
+    const data = imageData.data;
+    const isMono = filterCss.includes("grayscale(1)");
+    const isVintage = filterCss.includes("sepia(0.36)");
+    const isWarm = filterCss.includes("sepia(0.2)");
+    const isCool = filterCss.includes("hue-rotate");
+    const isFade = filterCss.includes("contrast(0.84)");
+    const isClear = filterCss.includes("contrast(1.14)");
+
+    for (let i = 0; i < data.length; i += 4) {
+      let r = data[i];
+      let g = data[i + 1];
+      let b = data[i + 2];
+
+      if (isMono) {
+        const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        r = g = b = (lum - 128) * 1.1 + 128;
+      } else if (isVintage) {
+        const nr = r * 0.8 + g * 0.24 + b * 0.07;
+        const ng = r * 0.14 + g * 0.76 + b * 0.06;
+        const nb = r * 0.1 + g * 0.18 + b * 0.54;
+        r = (nr - 128) * 1.06 + 125;
+        g = (ng - 128) * 1.06 + 123;
+        b = (nb - 128) * 1.06 + 118;
+      } else if (isWarm) {
+        r *= 1.08;
+        g *= 1.02;
+        b *= 0.92;
+      } else if (isCool) {
+        r *= 0.94;
+        g *= 1.01;
+        b *= 1.08;
+      } else if (isFade) {
+        r = (r - 128) * 0.84 + 138;
+        g = (g - 128) * 0.84 + 138;
+        b = (b - 128) * 0.84 + 138;
+      } else if (isClear) {
+        r = (r - 128) * 1.14 + 132;
+        g = (g - 128) * 1.14 + 132;
+        b = (b - 128) * 1.14 + 132;
+      }
+
+      data[i] = Math.min(255, Math.max(0, r));
+      data[i + 1] = Math.min(255, Math.max(0, g));
+      data[i + 2] = Math.min(255, Math.max(0, b));
+    }
+    context.putImageData(imageData, 0, 0);
+  } catch {
+    // Never fail photo capture if pixel fallback is unsupported.
+  }
+}
+
+async function cropToJpeg(source, width, height, targetRatio, filterCss = "none", zoom = 1) {
+  const crop = cropDimensions(width, height, targetRatio, zoom);
   const outputWidth = Math.max(1, Math.floor(crop.width));
   const outputHeight = Math.max(1, Math.floor(crop.height));
   const canvas = document.createElement("canvas");
@@ -453,6 +820,8 @@ async function cropToJpeg(source, width, height, targetRatio) {
   if (!context) throw new Error("Photo capture is unavailable.");
   context.imageSmoothingEnabled = true;
   context.imageSmoothingQuality = "high";
+  const useCanvasFilter = supportsCanvasFilter(context);
+  if (useCanvasFilter) context.filter = filterCss || "none";
   context.drawImage(
     source,
     crop.x,
@@ -464,16 +833,19 @@ async function cropToJpeg(source, width, height, targetRatio) {
     outputWidth,
     outputHeight,
   );
+  if (!useCanvasFilter && filterCss && filterCss !== "none") {
+    applyPixelFilterFallback(context, outputWidth, outputHeight, filterCss);
+  }
   return canvasToJpeg(canvas);
 }
 
-async function cropStillPhoto(blob, previewRatio, targetRatio) {
+async function cropStillPhoto(blob, previewRatio, targetRatio, filterCss, zoom) {
   if (window.createImageBitmap) {
     try {
       const bitmap = await createImageBitmap(blob, { imageOrientation: "from-image" });
       try {
         if (Math.abs(bitmap.width / bitmap.height - previewRatio) > 0.02) return null;
-        return await cropToJpeg(bitmap, bitmap.width, bitmap.height, targetRatio);
+        return await cropToJpeg(bitmap, bitmap.width, bitmap.height, targetRatio, filterCss, zoom);
       } finally {
         bitmap.close();
       }
@@ -491,20 +863,20 @@ async function cropStillPhoto(blob, previewRatio, targetRatio) {
       image.src = url;
     });
     if (Math.abs(image.naturalWidth / image.naturalHeight - previewRatio) > 0.02) return null;
-    return await cropToJpeg(image, image.naturalWidth, image.naturalHeight, targetRatio);
+    return await cropToJpeg(image, image.naturalWidth, image.naturalHeight, targetRatio, filterCss, zoom);
   } finally {
     URL.revokeObjectURL(url);
   }
 }
 
-async function capturePhotoBlob(targetRatio) {
+async function capturePhotoBlob(targetRatio, filterCss, zoom, useStillCapture) {
   const track = cameraStream?.getVideoTracks()[0];
-  if (track && window.ImageCapture) {
+  if (useStillCapture && track && window.ImageCapture) {
     try {
       const photo = await new ImageCapture(track).takePhoto();
       if (!photo?.type.startsWith("image/")) throw new Error("Still photo capture returned no image.");
       const previewRatio = cameraPreview.videoWidth / cameraPreview.videoHeight;
-      const croppedPhoto = await cropStillPhoto(photo, previewRatio, targetRatio);
+      const croppedPhoto = await cropStillPhoto(photo, previewRatio, targetRatio, filterCss, zoom);
       if (croppedPhoto) return croppedPhoto;
     } catch {
       if (cameraPreview.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) throw new Error("The camera photo could not be captured.");
@@ -514,7 +886,7 @@ async function capturePhotoBlob(targetRatio) {
   const width = cameraPreview.videoWidth;
   const height = cameraPreview.videoHeight;
   if (!width || !height) throw new Error("The camera preview is not ready yet.");
-  return cropToJpeg(cameraPreview, width, height, targetRatio);
+  return cropToJpeg(cameraPreview, width, height, targetRatio, filterCss, zoom);
 }
 
 function schedulePhotoCooldownUnlock() {
@@ -548,12 +920,17 @@ async function takePhoto() {
   photoCaptureInProgress = true;
   photoCooldownUntil = performance.now() + PHOTO_COOLDOWN_MS;
   const targetRatio = photoRatio.width / photoRatio.height;
+  const filterCss = currentFilter().css;
+  const zoomAtTap = digitalZoom;
+  const useStillCapture = zoomAtTap <= 1 && Math.abs(activeZoom - 1) < 0.01;
+  playShutterSound();
+  triggerShutterFlash();
   cameraStatus.textContent = "Saving your photo.";
   setCameraError("");
   let captured = false;
   let saved = false;
   try {
-    const blob = await capturePhotoBlob(targetRatio);
+    const blob = await capturePhotoBlob(targetRatio, filterCss, zoomAtTap, useStillCapture);
     captured = true;
     await addMedia("photo", blob);
     saved = true;
@@ -821,6 +1198,46 @@ aspectRatioControls.addEventListener("click", (event) => {
   const button = event.target.closest(".ratio-button");
   if (button) setPhotoRatio(button);
 });
+zoomControls?.addEventListener("click", (event) => {
+  const button = event.target.closest(".zoom-button");
+  if (button && !button.disabled) setZoom(Number(button.dataset.zoom));
+});
+filterStrip?.addEventListener("click", (event) => {
+  const button = event.target.closest(".filter-chip");
+  if (button) setPhotoFilter(button.dataset.filter);
+});
+
+function pointerDistance(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+liveView.addEventListener("pointerdown", (event) => {
+  if (!cameraStream || event.target.closest("button, a, input, .camera-tools, .zoom-controls")) return;
+  activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  if (activePointers.size === 2) {
+    const [first, second] = [...activePointers.values()];
+    pinchStartDistance = pointerDistance(first, second);
+    pinchStartZoom = activeZoom;
+  }
+});
+
+liveView.addEventListener("pointermove", (event) => {
+  if (!activePointers.has(event.pointerId)) return;
+  activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  if (activePointers.size === 2 && pinchStartDistance > 0) {
+    const [first, second] = [...activePointers.values()];
+    const currentDistance = pointerDistance(first, second);
+    setZoom(pinchStartZoom * (currentDistance / pinchStartDistance), { fromPinch: true });
+  }
+});
+
+function releasePointer(event) {
+  activePointers.delete(event.pointerId);
+  if (activePointers.size < 2) pinchStartDistance = 0;
+}
+
+liveView.addEventListener("pointerup", releasePointer);
+liveView.addEventListener("pointercancel", releasePointer);
 captureAction.addEventListener("click", () => {
   if (recorder?.state === "recording") recorder.stop();
   else if (activeKind === "photo") takePhoto();
@@ -852,6 +1269,7 @@ window.addEventListener("resize", updateCameraFrameSize);
 window.visualViewport?.addEventListener("resize", updateCameraFrameSize);
 
 async function initialize() {
+  renderFilterStrip();
   try {
     sessionId = getSessionId();
     if (!window.indexedDB) throw new Error("This browser does not support local media storage.");
