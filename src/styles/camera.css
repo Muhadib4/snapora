@@ -1,0 +1,84 @@
+.camera-page { width: min(1180px, calc(100% - 48px)); margin-inline: auto; padding-block: 42px 88px; }
+.camera-heading { display: grid; grid-template-columns: 1fr auto; align-items: end; gap: 20px; padding-bottom: 28px; }
+.camera-heading .section-index { grid-column: 1 / -1; margin-bottom: -4px; }
+.camera-heading h1 { margin: 0; max-width: 700px; font-size: clamp(46px, 6vw, 72px); line-height: 1; }
+.immersive-button { min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); font-weight: 700; }
+.camera-layout { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(250px, 0.65fr); gap: 24px; align-items: start; }
+.camera-main { min-width: 0; }
+.capture-stage {
+  position: relative;
+  width: min(100%, 420px);
+  aspect-ratio: var(--capture-ratio, 9 / 16);
+  margin-inline: auto;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--charcoal);
+  color: white;
+}
+.camera-preview { width: 100%; height: 100%; display: block; object-fit: cover; background: var(--charcoal); }
+.camera-empty { height: 100%; display: grid; place-content: center; justify-items: center; gap: 16px; padding: 24px; text-align: center; }
+.camera-empty p { max-width: 280px; margin: 0; color: #dedbe2; }
+.camera-empty-mark { width: 74px; height: 74px; border: 1px solid rgba(247,240,227,0.55); border-radius: 50%; }
+.frame-guides { position: absolute; inset: 0; pointer-events: none; border: 1px solid rgba(247,240,227,0.28); }
+.frame-guides::before, .frame-guides::after { position: absolute; background: rgba(247,240,227,0.18); content: ""; }
+.frame-guides::before { top: 33.333%; left: 0; width: 100%; height: 1px; }
+.frame-guides::after { top: 0; left: 50%; width: 1px; height: 100%; }
+.shutter-flash { position: absolute; z-index: 3; inset: 0; background: white; opacity: 0; pointer-events: none; transition: opacity 100ms ease-out; }
+.shutter-flash.is-flashing { opacity: 1; transition: none; }
+.camera-controls { display: grid; grid-template-columns: auto auto 1fr; gap: 10px; align-items: center; margin-top: 14px; }
+.mode-switch, .ratio-switch, .gallery-filter { display: flex; gap: 4px; width: fit-content; padding: 4px; border-radius: 9px; background: rgba(41,38,49,0.06); }
+.mode-switch button, .ratio-switch button, .gallery-filter button { min-height: 44px; border: 0; border-radius: 7px; background: transparent; color: var(--charcoal); font-weight: 750; padding: 8px 12px; }
+.mode-switch button:hover, .ratio-switch button:hover, .gallery-filter button:hover { background: rgba(86,58,122,0.08); }
+.mode-switch button.is-active, .ratio-switch button.is-active, .gallery-filter button.is-active { background: var(--purple); color: white; }
+.capture-action { justify-self: end; min-width: 150px; }
+.camera-status, .camera-error { margin: 14px 0 0; font-size: 14px; }
+.camera-status { color: var(--muted); }
+.camera-error { color: #963629; }
+.session-panel { border: 1px solid var(--line); border-radius: 12px; background: rgba(253,251,245,0.92); padding: 24px; }
+.session-panel h2 { margin-bottom: 22px; font-size: 30px; }
+.quota-row { display: flex; justify-content: space-between; gap: 12px; margin-top: 12px; font-size: 15px; }
+.quota-row strong { font-variant-numeric: tabular-nums; }
+.quota-track { height: 7px; overflow: hidden; border-radius: 4px; background: #E7E2D6; }
+.quota-track span { width: 100%; height: 100%; display: block; background: var(--green); transform: scaleX(var(--progress, 0)); transform-origin: left; }
+.session-panel > p:last-child { margin: 22px 0 0; color: var(--muted); font-size: 13px; }
+.media-section { padding-top: 84px; }
+.media-heading { display: flex; justify-content: space-between; align-items: end; gap: 20px; margin-bottom: 18px; }
+.media-heading h2 { margin: 0; font-size: clamp(36px, 4vw, 52px); }
+.gallery-filter { margin-bottom: 18px; }
+.gallery-filter button span { margin-left: 5px; opacity: 0.75; }
+.empty-gallery { min-height: 140px; display: grid; align-content: center; border-top: 1px solid var(--line); color: var(--muted); }
+.gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 16px; }
+.media-card { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+.media-card > img, .media-card > video { width: 100%; height: auto; display: block; object-fit: cover; background: var(--charcoal); }
+.media-card-meta { display: grid; gap: 8px; padding: 12px; }
+.media-card-meta label { min-height: 44px; display: flex; align-items: center; gap: 8px; font-weight: 700; }
+.media-card-meta input { width: 20px; height: 20px; accent-color: var(--purple); }
+.media-card-meta a { min-height: 44px; display: inline-flex; align-items: center; color: var(--purple); font-weight: 750; }
+
+body.camera-immersive { overflow: hidden; }
+body.camera-immersive .camera-page { position: fixed; z-index: 40; inset: 0; width: 100%; height: 100dvh; overflow-y: auto; background: var(--charcoal); padding: 12px; }
+body.camera-immersive .camera-heading, body.camera-immersive .session-panel, body.camera-immersive .media-section { display: none; }
+body.camera-immersive .camera-layout { display: block; }
+body.camera-immersive .camera-main { height: 100%; display: grid; grid-template-rows: minmax(0, 1fr) auto auto; align-items: end; gap: 10px; }
+body.camera-immersive .capture-stage { max-height: calc(100dvh - 210px); }
+body.camera-immersive .camera-controls { width: min(100%, 560px); grid-template-columns: 1fr; justify-self: center; margin: 0; }
+body.camera-immersive .mode-switch, body.camera-immersive .ratio-switch { width: 100%; }
+body.camera-immersive .mode-switch button, body.camera-immersive .ratio-switch button { flex: 1; }
+body.camera-immersive .capture-action { justify-self: stretch; width: 100%; }
+
+@media (max-width: 760px) {
+  .camera-page { width: calc(100% - 36px); padding-block: 32px 64px; }
+  .camera-heading { grid-template-columns: 1fr; }
+  .camera-heading h1 { font-size: 48px; }
+  .immersive-button { justify-self: start; }
+  .camera-layout { grid-template-columns: 1fr; }
+  .camera-controls { grid-template-columns: 1fr; }
+  .mode-switch, .ratio-switch { width: 100%; }
+  .mode-switch button, .ratio-switch button { flex: 1; }
+  .capture-action { justify-self: stretch; width: 100%; }
+  .session-panel { margin-top: 4px; }
+  .media-section { padding-top: 64px; }
+  .media-heading { align-items: flex-start; flex-direction: column; }
+  .gallery-filter { width: 100%; }
+  .gallery-filter button { flex: 1; }
+}
