@@ -1,0 +1,85 @@
+:root {
+  color-scheme: light;
+  --purple: #563A7A;
+  --green: #2F7D5B;
+  --blue: #56B4D3;
+  --lime: #B9D94A;
+  --cream: #F7F0E3;
+  --charcoal: #292631;
+  --paper: #FDFBF5;
+  --line: #D9D4C7;
+  --muted: #68646F;
+  --radius: 10px;
+  --sans: "Segoe UI", Arial, sans-serif;
+  font-family: var(--sans);
+  background: var(--cream);
+  color: var(--charcoal);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 24px; }
+body { margin: 0; min-width: 320px; background: var(--cream); }
+body, button, input, select { font-family: var(--sans); }
+button, a, label, input, select { cursor: pointer; }
+button:disabled, input:disabled, select:disabled { cursor: not-allowed; }
+button, input, select { font: inherit; }
+button { color: inherit; }
+img, video { max-width: 100%; }
+a { color: inherit; }
+:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+[hidden] { display: none !important; }
+
+h1, h2, h3, p { margin-top: 0; }
+h1, h2, h3 { letter-spacing: -0.035em; }
+button, .button { transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 140ms ease; }
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.button {
+  min-height: 48px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 11px 18px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  font-weight: 760;
+  line-height: 1.2;
+  text-align: center;
+  text-decoration: none;
+}
+.button-primary { background: var(--purple); color: white; }
+.button-primary:hover { background: #452d61; }
+.button-primary:active { transform: translateY(1px); background: #38254f; }
+.button-secondary { border-color: var(--charcoal); background: transparent; color: var(--charcoal); }
+.button-secondary:hover { background: rgba(86,58,122,0.08); }
+.button-secondary:active { transform: translateY(1px); }
+.button:disabled { border-color: #bbb6aa; background: #e5e1d7; color: #777268; }
+
+.section-index {
+  margin: 0 0 12px;
+  color: var(--purple);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
