@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { loadConfig } from "../src/config.js";
 import { createApp } from "../src/app.js";
+import { EventMediaStore } from "../src/store.js";
+import { FakeSiaStorage } from "./support/fakeSiaStorage.js";
 
 const FRONTEND_ORIGIN = "https://snapora.example";
 const ADMIN = { username: "test-admin", password: "a-secure-test-password" };
@@ -16,15 +18,16 @@ let storageDir;
 let server;
 let baseUrl;
 let token;
+let mediaStorage;
 
-async function startServer(directory = storageDir) {
+async function startServer(directory = storageDir, storage = mediaStorage) {
   const config = loadConfig({
     ADMIN_USERNAME: ADMIN.username,
     ADMIN_PASSWORD: ADMIN.password,
     FRONTEND_ORIGINS: FRONTEND_ORIGIN,
     PORT: "0",
   });
-  const { app } = await createApp({ config, storageDir: directory });
+  const { app } = await createApp({ config, storageDir: directory, mediaStorage: storage });
   const currentServer = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => currentServer.once("listening", resolve));
   const address = currentServer.address();
@@ -93,6 +96,7 @@ async function uploadVideo(eventId, participantId, captureId = randomUUID()) {
 
 beforeEach(async () => {
   storageDir = await mkdtemp(path.join(os.tmpdir(), "snapora-api-"));
+  mediaStorage = new FakeSiaStorage();
   ({ server, baseUrl } = await startServer());
   token = null;
 });
@@ -167,16 +171,16 @@ test("event CRUD, public QR destination validation, persisted uploads, gallery a
   const uploaded = await uploadPhoto(event.id, participantId, PNG_BYTES, captureId);
   assert.equal(uploaded.status, 201);
   const media = (await uploaded.json()).media;
+  const objectId = [...mediaStorage.objects.keys()][0];
+  assert.ok(objectId);
   assert.equal(media.kind, "photo");
   assert.equal(media.participantId, participantId);
   const duplicateUpload = await uploadPhoto(event.id, participantId, PNG_BYTES, captureId);
   assert.equal(duplicateUpload.status, 200);
   assert.equal((await duplicateUpload.json()).media.id, media.id);
 
-  const photoFiles = await readdir(path.join(storageDir, "photos"));
-  assert.equal(photoFiles.length, 1);
-  assert.ok(photoFiles[0].endsWith(".png"));
-  assert.equal((await readdir(path.join(storageDir, "videos"))).length, 0);
+  assert.equal(mediaStorage.objects.size, 1);
+  assert.ok(mediaStorage.objects.has(objectId));
 
   const gallery = await request(`/api/admin/media?eventId=${event.id}`, {
     headers: { Authorization: `Bearer ${token}` },
@@ -188,6 +192,17 @@ test("event CRUD, public QR destination validation, persisted uploads, gallery a
   });
   assert.equal(content.status, 200);
   assert.equal(content.headers.get("content-type").split(";")[0], "image/png");
+  assert.deepEqual(Buffer.from(await content.arrayBuffer()), PNG_BYTES);
+  const rangedContent = await request(`/api/admin/media/${media.id}/content`, {
+    headers: { Authorization: `Bearer ${token}`, Range: "bytes=2-5" },
+  });
+  assert.equal(rangedContent.status, 206);
+  assert.equal(rangedContent.headers.get("content-range"), `bytes 2-5/${PNG_BYTES.length}`);
+  assert.deepEqual(Buffer.from(await rangedContent.arrayBuffer()), PNG_BYTES.subarray(2, 6));
+  const invalidRange = await request(`/api/admin/media/${media.id}/content`, {
+    headers: { Authorization: `Bearer ${token}`, Range: "bytes=99-100" },
+  });
+  assert.equal(invalidRange.status, 416);
   const privateContent = await request(`/api/admin/media/${media.id}/content`);
   assert.equal(privateContent.status, 401);
 
@@ -207,14 +222,16 @@ test("event CRUD, public QR destination validation, persisted uploads, gallery a
   const { server: firstServer } = { server };
   firstServer.closeAllConnections();
   await new Promise((resolve) => firstServer.close(resolve));
-  ({ server, baseUrl } = await startServer(storageDir));
+  ({ server, baseUrl } = await startServer(storageDir, mediaStorage));
   await login();
   const persistedEvents = await request("/api/admin/events", { headers: { Authorization: `Bearer ${token}` } });
   assert.equal((await persistedEvents.json()).events[0].id, event.id);
   const persistedGallery = await request("/api/admin/media", { headers: { Authorization: `Bearer ${token}` } });
-  assert.equal((await persistedGallery.json()).media.length, 1);
+  const persistedGalleryBody = await persistedGallery.json();
+  assert.equal(persistedGalleryBody.media.length, 1);
+  assert.equal("objectId" in persistedGalleryBody.media[0], false);
   const metadata = JSON.parse(await readFile(path.join(storageDir, "media.json"), "utf8"));
-  assert.equal(metadata[0].filename, photoFiles[0]);
+  assert.equal(metadata[0].objectId, objectId);
 
   const closed = await request(`/api/admin/events/${event.id}/status`, {
     method: "PATCH",
@@ -237,7 +254,9 @@ test("event CRUD, public QR destination validation, persisted uploads, gallery a
     headers: { Authorization: `Bearer ${token}` },
   });
   assert.equal(deleted.status, 204);
-  assert.equal((await readdir(path.join(storageDir, "photos"))).length, 0);
+  assert.equal(mediaStorage.objects.size, 0);
+  assert.deepEqual(mediaStorage.deletedObjectIds, [objectId]);
+  assert.equal(mediaStorage.pruneCalls, 1);
   const deleteEvent = await request(`/api/admin/events/${event.id}`, {
     method: "DELETE",
     headers: { Authorization: `Bearer ${token}` },
@@ -262,7 +281,8 @@ test("upload validation enforces content type, participant quotas, and CORS allo
 
   for (let index = 0; index < 10; index += 1) {
     const response = await uploadPhoto(event.id, participantId);
-    assert.equal(response.status, 201);
+    const body = await response.json();
+    assert.equal(response.status, 201, JSON.stringify(body));
   }
   const overLimit = await uploadPhoto(event.id, participantId);
   assert.equal(overLimit.status, 409);
@@ -287,9 +307,8 @@ test("video uploads retain their MIME extension and enforce the three-video sess
   const overLimit = await uploadVideo(event.id, participantId);
   assert.equal(overLimit.status, 409);
   assert.equal((await overLimit.json()).error.code, "UPLOAD_LIMIT_REACHED");
-  const videos = await readdir(path.join(storageDir, "videos"));
-  assert.equal(videos.length, 3);
-  assert.ok(videos.every((filename) => filename.endsWith(".mp4")));
+  assert.equal(mediaStorage.objects.size, 3);
+  assert.ok([...mediaStorage.objects.values()].every((bytes) => bytes.equals(MP4_BYTES)));
 });
 
 test("login attempts are rate limited and production requests require HTTPS", async () => {
@@ -317,7 +336,7 @@ test("login attempts are rate limited and production requests require HTTPS", as
     TRUST_PROXY: "1",
     REQUIRE_HTTPS: "true",
   });
-  const { app } = await createApp({ config, storageDir });
+  const { app } = await createApp({ config, storageDir, mediaStorage });
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
   baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -332,4 +351,157 @@ test("server configuration rejects unsafe credentials and malformed origins", ()
     ADMIN_PASSWORD: "a-long-test-password",
     FRONTEND_ORIGINS: "https://snapora.example/path",
   }), /origins without paths/);
+});
+
+test("failed Sia uploads leave neither media metadata nor staged files", async () => {
+  await login();
+  const event = await createEvent("Failed storage");
+  await request(`/api/admin/events/${event.id}/status`, {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "open" }),
+  });
+  mediaStorage.failUploads = true;
+  const response = await uploadPhoto(event.id, randomUUID());
+  assert.equal(response.status, 500);
+  const gallery = await request("/api/admin/media", { headers: { Authorization: `Bearer ${token}` } });
+  assert.deepEqual((await gallery.json()).media, []);
+  assert.equal(mediaStorage.objects.size, 0);
+  assert.deepEqual(await readdir(path.join(storageDir, "staging")), []);
+});
+
+test("metadata persistence failure removes the pinned Sia object instead of reporting success", async () => {
+  await login();
+  const event = await createEvent("Metadata failure");
+  await request(`/api/admin/events/${event.id}/status`, {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "open" }),
+  });
+  await mkdir(path.join(storageDir, "media.json"));
+
+  const response = await uploadPhoto(event.id, randomUUID());
+  assert.equal(response.status, 500);
+  assert.equal(mediaStorage.objects.size, 0);
+  assert.equal(mediaStorage.deletedObjectIds.length, 1);
+  assert.equal(mediaStorage.pruneCalls, 1);
+  const gallery = await request("/api/admin/media", { headers: { Authorization: `Bearer ${token}` } });
+  assert.deepEqual((await gallery.json()).media, []);
+});
+
+test("Sia deletion failures retain the media metadata for another retry", async () => {
+  await login();
+  const event = await createEvent("Delete failure");
+  await request(`/api/admin/events/${event.id}/status`, {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "open" }),
+  });
+  const uploadResponse = await uploadPhoto(event.id, randomUUID());
+  const media = (await uploadResponse.json()).media;
+  const objectId = [...mediaStorage.objects.keys()][0];
+  mediaStorage.failDeletes = true;
+
+  const response = await request(`/api/admin/media/${media.id}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(response.status, 500);
+  assert.equal(mediaStorage.objects.has(objectId), true);
+  const gallery = await request("/api/admin/media", { headers: { Authorization: `Bearer ${token}` } });
+  assert.equal((await gallery.json()).media.length, 1);
+  const metadata = JSON.parse(await readFile(path.join(storageDir, "media.json"), "utf8"));
+  assert.equal(metadata[0].objectId, objectId);
+});
+
+test("deleting an event deletes all Sia objects and prunes their unused slabs", async () => {
+  await login();
+  const event = await createEvent("Event media cleanup");
+  await request(`/api/admin/events/${event.id}/status`, {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "open" }),
+  });
+  const participantId = randomUUID();
+  assert.equal((await uploadPhoto(event.id, participantId)).status, 201);
+  assert.equal((await uploadVideo(event.id, participantId)).status, 201);
+  const objectIds = [...mediaStorage.objects.keys()];
+  const firstPage = await request(`/api/admin/media?eventId=${event.id}&limit=1&offset=0`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const secondPage = await request(`/api/admin/media?eventId=${event.id}&limit=1&offset=1`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const firstPageBody = await firstPage.json();
+  const secondPageBody = await secondPage.json();
+  assert.equal(firstPageBody.pagination.total, 2);
+  assert.equal(secondPageBody.media.length, 1);
+  assert.notEqual(secondPageBody.media[0].id, firstPageBody.media[0].id);
+
+  const response = await request(`/api/admin/events/${event.id}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(response.status, 204);
+  assert.equal(mediaStorage.objects.size, 0);
+  assert.deepEqual(mediaStorage.deletedObjectIds, objectIds);
+  assert.equal(mediaStorage.pruneCalls, 1);
+  assert.equal(JSON.parse(await readFile(path.join(storageDir, "media.json"), "utf8")).length, 0);
+});
+
+test("legacy local media is pinned to Sia before its filesystem copy is removed", async () => {
+  const mediaId = randomUUID();
+  const eventId = randomUUID();
+  const participantId = randomUUID();
+  const filename = "legacy-photo.png";
+  const filePath = path.join(storageDir, "photos", filename);
+  await mkdir(path.dirname(filePath), { recursive: true });
+  await writeFile(filePath, PNG_BYTES);
+  await writeFile(path.join(storageDir, "events.json"), "[]\n");
+  await writeFile(path.join(storageDir, "media.json"), `${JSON.stringify([{
+    id: mediaId,
+    clientMediaId: randomUUID(),
+    eventId,
+    participantId,
+    kind: "photo",
+    mimeType: "image/png",
+    filename,
+    size: PNG_BYTES.length,
+    createdAt: new Date().toISOString(),
+  }])}\n`);
+
+  const store = new EventMediaStore(storageDir, mediaStorage);
+  await store.initialize();
+  const migrated = store.getMedia(mediaId);
+  assert.match(migrated.objectId, /^sia-/);
+  assert.equal("filename" in migrated, false);
+  assert.deepEqual(mediaStorage.objects.get(migrated.objectId), PNG_BYTES);
+  await assert.rejects(access(filePath), { code: "ENOENT" });
+  const metadata = JSON.parse(await readFile(path.join(storageDir, "media.json"), "utf8"));
+  assert.equal(metadata[0].objectId, migrated.objectId);
+  assert.equal("filename" in metadata[0], false);
+});
+
+test("failed legacy migration preserves the original file and metadata", async () => {
+  const filename = "legacy-photo.png";
+  const filePath = path.join(storageDir, "photos", filename);
+  await mkdir(path.dirname(filePath), { recursive: true });
+  await writeFile(filePath, PNG_BYTES);
+  const legacyRecord = {
+    id: randomUUID(),
+    eventId: randomUUID(),
+    participantId: randomUUID(),
+    kind: "photo",
+    mimeType: "image/png",
+    filename,
+    size: PNG_BYTES.length,
+    createdAt: new Date().toISOString(),
+  };
+  await writeFile(path.join(storageDir, "media.json"), `${JSON.stringify([legacyRecord])}\n`);
+  mediaStorage.failUploads = true;
+
+  const store = new EventMediaStore(storageDir, mediaStorage);
+  await assert.rejects(store.initialize(), /Sia upload failed/);
+  assert.deepEqual(JSON.parse(await readFile(path.join(storageDir, "media.json"), "utf8")), [legacyRecord]);
+  assert.deepEqual(await readFile(filePath), PNG_BYTES);
 });

@@ -182,7 +182,7 @@ test("event admin, QR, local camera captures, uploads and private media pages wo
     page.getByRole("link", { name: "Save photo" }).first().click(),
   ]);
   expect(localPhotoDownload.suggestedFilename()).toMatch(/\.png$/);
-  await page.getByLabel("Select capture").first().check();
+  await page.getByRole("checkbox", { name: "Select capture" }).first().check();
   await page.getByRole("button", { name: "Delete selected (1)" }).click();
   await expect(page.getByRole("button", { name: "Photos 2" })).toBeVisible();
 
@@ -191,6 +191,7 @@ test("event admin, QR, local camera captures, uploads and private media pages wo
   const galleryItem = page.locator(".gallery-item").first();
   await expect(galleryItem).toBeVisible();
   await page.locator(".gallery-filters select").nth(0).selectOption(eventId);
+  await expect(page.locator(".gallery-item")).toHaveCount(4);
   await page.locator(".gallery-filters select").nth(1).selectOption("video");
   await expect(page.locator(".gallery-item")).toHaveCount(1);
   await page.locator(".gallery-item").getByRole("button", { name: "Preview", exact: true }).click();

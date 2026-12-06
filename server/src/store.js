@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const PHOTO_LIMIT = 10;
@@ -18,12 +18,14 @@ async function readJson(filePath) {
 }
 
 export class EventMediaStore {
-  constructor(storageDir) {
+  constructor(storageDir, mediaStorage) {
     this.storageDir = storageDir;
-    this.photosDir = path.join(storageDir, "photos");
-    this.videosDir = path.join(storageDir, "videos");
+    this.stagingDir = path.join(storageDir, "staging");
+    this.legacyPhotosDir = path.join(storageDir, "photos");
+    this.legacyVideosDir = path.join(storageDir, "videos");
     this.eventsPath = path.join(storageDir, "events.json");
     this.mediaPath = path.join(storageDir, "media.json");
+    this.mediaStorage = mediaStorage;
     this.events = [];
     this.media = [];
     this.reservations = new Map();
@@ -32,10 +34,67 @@ export class EventMediaStore {
   }
 
   async initialize() {
-    await mkdir(this.photosDir, { recursive: true });
-    await mkdir(this.videosDir, { recursive: true });
+    await mkdir(this.stagingDir, { recursive: true });
     this.events = await readJson(this.eventsPath);
     this.media = await readJson(this.mediaPath);
+    await this.migrateLegacyMedia();
+  }
+
+  async migrateLegacyMedia() {
+    for (const [index, item] of this.media.entries()) {
+      if (item.objectId) {
+        if (item.filename) {
+          await rm(this.legacyMediaPath(item), { force: true });
+          const next = this.media.map((record, recordIndex) => {
+            if (recordIndex !== index) return record;
+            const migrated = { ...record };
+            delete migrated.filename;
+            return migrated;
+          });
+          await this.persist(this.mediaPath, next);
+          this.media = next;
+        }
+        continue;
+      }
+
+      const filePath = this.legacyMediaPath(item);
+      const fileInfo = await lstat(filePath);
+      if (!fileInfo.isFile() || fileInfo.isSymbolicLink()) {
+        throw new Error("A legacy media record does not reference a regular file.");
+      }
+      const objectId = await this.mediaStorage.uploadFile(filePath);
+      const migrated = { ...item, objectId, size: item.size ?? fileInfo.size };
+      const withObjectId = this.media.map((record, recordIndex) => recordIndex === index ? migrated : record);
+      try {
+        await this.persist(this.mediaPath, withObjectId);
+      } catch (error) {
+        try {
+          await this.mediaStorage.deleteObjects([objectId]);
+        } catch (cleanupError) {
+          throw new AggregateError([error, cleanupError], "Legacy media metadata could not be saved and its Sia object could not be removed.");
+        }
+        throw error;
+      }
+      this.media = withObjectId;
+      await rm(filePath, { force: true });
+
+      const withoutFilename = this.media.map((record, recordIndex) => {
+        if (recordIndex !== index) return record;
+        const cleaned = { ...record };
+        delete cleaned.filename;
+        return cleaned;
+      });
+      await this.persist(this.mediaPath, withoutFilename);
+      this.media = withoutFilename;
+    }
+  }
+
+  legacyMediaPath(item) {
+    if (!["photo", "video"].includes(item.kind) || typeof item.filename !== "string"
+      || path.basename(item.filename) !== item.filename) {
+      throw new Error("A legacy media record has an invalid local filename.");
+    }
+    return path.join(item.kind === "photo" ? this.legacyPhotosDir : this.legacyVideosDir, item.filename);
   }
 
   serialize(operation) {
@@ -153,6 +212,9 @@ export class EventMediaStore {
       const event = this.events.find((item) => item.id === record.eventId);
       if (!event) return { error: "EVENT_NOT_FOUND" };
       if (event.status !== "open") return { error: "EVENT_CLOSED" };
+      if (typeof record.objectId !== "string" || !record.objectId) {
+        throw new Error("Media metadata requires a Sia object ID.");
+      }
       const next = [...this.media, record];
       await this.persist(this.mediaPath, next);
       this.media = next;
@@ -164,7 +226,7 @@ export class EventMediaStore {
     return this.media
       .filter((item) => (!eventId || item.eventId === eventId) && (!kind || item.kind === kind))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .map(({ filename, clientMediaId, ...item }) => ({ ...item }));
+      .map(({ filename, clientMediaId, objectId, ...item }) => ({ ...item }));
   }
 
   getMedia(id) {
@@ -172,16 +234,11 @@ export class EventMediaStore {
     return item ? { ...item } : null;
   }
 
-  getMediaPath(item) {
-    const directory = item.kind === "photo" ? this.photosDir : this.videosDir;
-    return path.join(directory, item.filename);
-  }
-
   async deleteMedia(id) {
     return this.serialize(async () => {
       const item = this.media.find((media) => media.id === id);
       if (!item) return false;
-      await rm(this.getMediaPath(item), { force: true });
+      await this.mediaStorage.deleteObjects([item.objectId]);
       const next = this.media.filter((media) => media.id !== id);
       await this.persist(this.mediaPath, next);
       this.media = next;
@@ -196,7 +253,7 @@ export class EventMediaStore {
       }
       if (!this.events.some((event) => event.id === id)) return { error: "EVENT_NOT_FOUND" };
       const records = this.media.filter((media) => media.eventId === id);
-      await Promise.all(records.map((media) => rm(this.getMediaPath(media), { force: true })));
+      await this.mediaStorage.deleteObjects(records.map((media) => media.objectId));
       const events = this.events.filter((event) => event.id !== id);
       const media = this.media.filter((record) => record.eventId !== id);
       await this.persist(this.eventsPath, events);

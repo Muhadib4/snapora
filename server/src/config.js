@@ -32,12 +32,26 @@ export function loadConfig(env = process.env) {
     throw new Error("TRUST_PROXY must be 0, 1, true, false, or a hop count.");
   }
 
+  let siaIndexerUrl;
+  try {
+    siaIndexerUrl = new URL(env.SIA_INDEXER_URL || "https://sia.storage");
+  } catch {
+    throw new Error("SIA_INDEXER_URL must be a valid HTTPS URL.");
+  }
+  if (siaIndexerUrl.protocol !== "https:" || siaIndexerUrl.username || siaIndexerUrl.password) {
+    throw new Error("SIA_INDEXER_URL must be a valid HTTPS URL.");
+  }
+
   return {
     port: Number(env.PORT || 3001),
     username,
     password,
     allowedOrigins: new Set(origins),
     storageDir: path.resolve(serverDirectory, "..", env.STORAGE_DIR || "storage"),
+    siaAppId: env.SIA_APP_ID?.trim() || "",
+    siaAppKey: env.SIA_APP_KEY?.trim() || "",
+    siaIndexerUrl: `${siaIndexerUrl.origin}${siaIndexerUrl.pathname.replace(/\/$/, "")}`,
+    siaServiceUrl: env.SIA_SERVICE_URL?.trim() || "https://snapora-mu.vercel.app",
     trustProxy: trustProxy === "true" ? true
       : trustProxy === "false" ? false
         : Number(trustProxy),
