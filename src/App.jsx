@@ -3,7 +3,7 @@ import Layout from "./components/layout/Layout";
 import HomePage from "./features/home/HomePage";
 import CameraPage from "./features/camera/CameraPage";
 import AdminLayout from "./features/admin/AdminLayout";
-import AdminSection from "./features/admin/AdminSection";
+import AdminSection from "./features/admin/AdminSectionReal";
 
 export default function App() {
   return (

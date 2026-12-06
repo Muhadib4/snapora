@@ -28,7 +28,7 @@ button, input, select { font: inherit; }
 button { color: inherit; }
 img, video { max-width: 100%; }
 a { color: inherit; }
-:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+:focus-visible { outline: 3px solid var(--purple); outline-offset: 3px; }
 [hidden] { display: none !important; }
 
 h1, h2, h3, p { margin-top: 0; }

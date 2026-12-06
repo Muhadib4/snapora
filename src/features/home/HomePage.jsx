@@ -1,4 +1,3 @@
-import { Link } from "react-router-dom";
 import "../../styles/home.css";
 
 export default function HomePage() {
@@ -9,17 +8,16 @@ export default function HomePage() {
           <p className="hero-context">Event capture for MACE 2027</p>
           <h1 id="home-title">Your event.<br />Your camera.</h1>
           <p className="hero-lead">
-            Open Snapora, capture the moment, and keep every photo or video on your device.
+            Scan your event QR code to open the camera. Local captures stay on your device, and a copy uploads to the organizer's private gallery when connected.
           </p>
           <div className="hero-actions">
-            <Link className="button button-primary" to="/capture">Open camera</Link>
-            <a className="button button-secondary" href="#how-it-works">View the flow</a>
+            <a className="button button-primary" href="#how-it-works">How to join an event</a>
           </div>
         </div>
         <div className="hero-device" role="img" aria-label="Snapora camera preview">
           <div className="device-top">
             <span>snapora</span>
-            <span>Live preview</span>
+            <span>Camera preview</span>
           </div>
           <div className="device-viewfinder">
             <span className="viewfinder-line horizontal" aria-hidden="true" />
@@ -40,8 +38,8 @@ export default function HomePage() {
         <ol className="flow-list">
           <li>
             <span>01</span>
-            <h3>Open the event camera</h3>
-            <p>Use the QR code or event link on your phone.</p>
+            <h3>Scan the event QR code</h3>
+            <p>It opens the camera for that event.</p>
           </li>
           <li>
             <span>02</span>
@@ -50,8 +48,8 @@ export default function HomePage() {
           </li>
           <li>
             <span>03</span>
-            <h3>Keep it on your device</h3>
-            <p>Review, download, or delete from your local gallery.</p>
+            <h3>Keep a local copy</h3>
+            <p>Review, download, or delete it. An event copy uploads to the organizer when connected.</p>
           </li>
         </ol>
       </section>

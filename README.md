@@ -1,338 +1,241 @@
 # Snapora
 
-Snapora is a browser-based event photo booth for participants who want to capture photos and videos with their own devices.
+Snapora is an event photo booth for participants to capture photos and videos on their own devices. Organizers manage events and receive participant captures in a private gallery hosted on the organizer's laptop.
 
-The React application is a frontend prototype with device-local media storage. It does not upload captures, authenticate administrators, or provide a shared participant gallery.
+The frontend is hosted separately from the local organizer API. The API and media files stay on the organizer's machine; public access requires an HTTPS tunnel configured by the organizer.
 
-## Product Purpose
+## Product purpose
 
-Snapora gives event organizers a simple way to offer a participant camera experience while keeping captured media private and controlled.
+Snapora gives event participants a direct camera flow opened from an event QR code, while giving organizers control over the event and its received media. It is an event capture tool, not a social network, public gallery, general photo editor, or arbitrary file-storage service.
 
-In the intended product workflow:
+### Participant flow
 
-1. An organizer creates an event and provides a QR code.
-2. A participant opens the event link on a phone.
-3. The participant captures photos or short videos.
-4. Media is saved locally on the participant's device.
-5. When backend integration is available, a copy is sent to the event's private Admin Gallery.
+1. An organizer creates and opens an event.
+2. The participant scans that event's QR code, which opens `/capture?event=<event-id>`.
+3. Snapora checks the event with the organizer API before enabling capture.
+4. The participant uses live preview and the device's native camera capture.
+5. Captures are saved in the participant's browser IndexedDB first. A copy is then queued for upload to the organizer API.
+6. The participant can review, download, or delete their local captures.
 
-Only authenticated administrators are intended to access that gallery. Participants must not be able to see captures from other participants.
+Participants do not sign in and cannot view other participants' captures. There is no public or shared participant gallery.
 
-## Problems It Solves
+### Organizer flow
 
-- Removes the need to install a separate photo booth application.
-- Gives participants a familiar browser experience on their own devices.
-- Keeps the capture experience direct and limited to the event.
-- Keeps media under the participant's control during the current frontend-only phase.
-- Gives administrators a future interface for event content and participant activity.
+An administrator signs in with the one shared credential configured on the backend, then creates events, opens or closes them, generates event QR codes, and reviews real uploads in the private Gallery and Participants sections. The current backend is local to the organizer's laptop. It is not a hosted cloud service.
 
-## Product Concept
+## Product principles
 
-Snapora is intentionally narrow: it is an event capture tool, not a social network or public photo-sharing service.
+- Keep participant media private and event-scoped.
+- Save captures locally before attempting network upload.
+- Do not imply that an upload, authentication, or server action succeeded unless it did.
+- Do not collect participant accounts or personal identity. Participant IDs are anonymous browser-session identifiers.
+- Keep event QR codes tied to a real event ID and reject uploads for closed events.
+- Keep the camera experience focused on capture, review, download, and deletion.
 
-It should feel immediate, private, and easy to use at an event. The participant sees only their capture controls and their own local media. The administrator interface is a separate area for event operations and future private content review.
+## Brand identity and interface
 
-## Target Users
+Snapora uses the MACE 2027 palette as its visual identity. The colors are brand guidance, not a requirement to use every color on every screen.
 
-### Participants
-
-People attending an event who use a QR code or event link to open the Snapora camera experience on their phone or tablet.
-
-### Event Administrators
-
-Organizers who need to manage events, participant access links, capture limits, and private media. Real administrator authentication and event backend services are planned but not implemented.
-
-## Participant Experience
-
-The participant flow is:
-
-- Open Snapora through an event QR code or link.
-- Allow camera access when prompted.
-- Choose photo or video capture.
-- Capture within the configured photo or video limit.
-- Review locally saved captures.
-- Download or delete personal captures.
-
-The participant does not receive participant-to-participant galleries, public media links, filters, or upload controls.
-
-## Administrator Experience
-
-The future administrator experience is centered on event operations:
-
-- View event totals and recent activity.
-- Create and maintain events.
-- Configure event dates and capture limits.
-- Generate and download QR codes.
-- View participant and device usage.
-- Review an event's private gallery.
-- Download or delete media under the event policy.
-
-The current repository contains no real administrator interface or authentication.
-
-## Core Product Principles
-
-- **Participant privacy:** captures belong to the participant and are not exposed publicly.
-- **Simple capture:** the camera flow should work without a complex editor or social workflow.
-- **Device ownership:** the current frontend stores media on the participant's device.
-- **Event isolation:** media and participant activity belong to a specific event in the backend architecture.
-- **Administrative control:** only administrators should access private event galleries.
-- **Progressive integration:** frontend behavior must work before backend uploads or identity services are added.
-- **Explicit limitations:** prototype data and unavailable backend features must always be clearly identified.
-
-## Features Currently Implemented
-
-The React application includes:
-
-- A mobile-first homepage.
-- A dedicated React capture page.
-- Live rear-camera preview using the browser Camera API.
-- Native device-camera photo and video input.
-- A 10-photo limit and 3-video limit per local browser session.
-- IndexedDB storage for saved photo and video blobs.
-- A browser-local session identifier.
-- Photo and video gallery filters.
-- Capture selection and deletion.
-- Device download links for local media.
-- Shutter flash and optional synthetic shutter audio.
-- Permission and storage error messages.
-- Responsive mobile layouts and reduced-motion styles.
-
-## Features Implemented as Frontend Prototypes
-
-No backend is active in the current repository. The following interfaces may be added by the React migration:
-
-- Event dashboard with simulated totals.
-- Event creation and editing interactions.
-- QR code display and download controls.
-- Simulated participant and device lists.
-- A private gallery interface populated with mock media.
-- Clearly labeled demonstration data and interactions.
-
-Prototype data must never be presented as real event activity.
-
-## Features Planned for the Future
-
-- Event QR code routing.
-- Authenticated administrator accounts.
-- Event-scoped access control.
-- Automatic participant-media uploads.
-- Private Admin Gallery synchronization.
-- Participant and media records associated with events.
-- Server-side quota enforcement.
-- Retention, deletion, and moderation policies.
-- Storage lifecycle and media backup.
-
-These features are not implemented. Any UI added before backend integration is a prototype only.
-
-## Camera Behavior
-
-Snapora uses browser camera APIs with a secure-context requirement.
-
-The current live preview uses `navigator.mediaDevices.getUserMedia()` with an environment-facing camera preference. Native photo and video file inputs provide the actual capture experience on devices that require or expose the system camera app.
-
-The live preview and native capture flow are separate mechanisms. React migration will preserve this distinction unless a verified browser compatibility improvement is approved.
-
-Supported behavior will remain subject to browser and device capabilities:
-
-- Camera permission can be granted or denied.
-- A camera may be unavailable or temporarily busy.
-- Native camera apps may replace or suspend the browser page.
-- Video recording support depends on the device and browser.
-- Front and rear camera switching depends on browser support.
-- Fullscreen behavior varies across mobile browsers.
-
-No unsupported filter, zoom, or capture capability is guaranteed.
-
-## Photo Ratios
-
-The intended capture ratios are:
-
-- 9:16, used as the default.
-- 3:4.
-- 1:1.
-
-Ratio selection must preserve the existing crop behavior and must not stretch or enlarge the source image to fill an incompatible frame.
-
-## Media Handling and Local Storage
-
-The current application:
-
-- Stores media blobs in an IndexedDB object store.
-- Associates media with a browser-local session identifier.
-- Limits photos to 10 and videos to 3 for that session.
-- Allows downloads by creating an object URL.
-- Deletes media through IndexedDB transactions.
-- Resets the local session only when site data is cleared or storage is unavailable.
-
-Captures are not uploaded. Clearing browser storage can permanently remove local copies. Downloading a capture creates an additional copy on the participant's device.
-
-Storage failures must be visible and must not be presented as successful uploads.
-
-## Admin Event Concept
-
-An event should be the unit that connects a QR code, an event period, capture limits, participants, and private media.
-
-Backend event and identity records will be required for real isolation. The current frontend has no event model and must not imply that mock event data is live.
-
-## Private Admin Gallery
-
-The intended Admin Gallery is private to authenticated administrators.
-
-It must support event-scoped media review and protect captures from participant access. It must not become a public route, a participant gallery, or a link-based media directory.
-
-No public gallery or shared participant gallery exists in the current frontend.
-
-## Privacy and Security Considerations
-
-The current frontend:
-
-- Keeps captures in the participant's browser storage.
-- Does not send media to a server.
-- Does not claim secure administrator authentication.
-- Does not expose a public capture URL.
-- Does not collect a real participant identity.
-
-Future backend integration will require authentication, authorization, event-scoped policies, secure media URLs or signed access, retention rules, and deletion behavior. These controls are not present in the current application and must not be fabricated.
-
-## Brand Identity
-
-The visual identity uses the MACE 2027 brand palette:
-
-| Color | Hex | Brand meaning |
+| Color | Hex | Meaning |
 | --- | --- | --- |
-| Deep Purple | `#563A7A` | Ambition and creativity |
-| Campus Green | `#2F7D5B` | Growth and community |
-| Sky Blue | `#56B4D3` | Openness and curiosity |
-| Monster Lime | `#B9D94A` | Energy and enthusiasm |
-| Warm Cream | `#F7F0E3` | Warmth and comfort |
-| Charcoal | `#292631` | Professional clarity |
+| Deep Purple | `#563A7A` | Ambition, creativity, academic identity |
+| Campus Green | `#2F7D5B` | Growth, community, development |
+| Sky Blue | `#56B4D3` | Openness, curiosity, exploration |
+| Monster Lime | `#B9D94A` | Energy, courage, enthusiasm |
+| Warm Cream | `#F7F0E3` | Warmth, comfort, balance |
+| Charcoal | `#292631` | Professionalism and clarity |
 
-The official logo asset is:
+The interface uses the official transparent MACE mark at `public/img/Logo Mace - biru ungu - no bg.png`, preserving its proportions. The participant site uses the official React Bits Heatwave component as a low-opacity background treatment; it is decorative, does not cover controls, and respects reduced-motion preferences.
 
-- `img/Logo Mace - biru ungu - no bg.png`
+## Implemented functionality
 
-It must remain transparent and retain its original proportions.
+### Frontend
 
-## Technology Stack
+- React and Vite application with participant and private admin routes.
+- Responsive homepage and event camera experience using the MACE 2027 palette.
+- Live preview through `getUserMedia()` and separate native device-camera file inputs for photo and video capture.
+- Explicit camera preview activation. The site does not request camera permission automatically on page load.
+- Photo ratios 9:16, 3:4, and 1:1. Photos are cropped to the selected ratio without stretching.
+- Per-participant browser limits of 10 photos and 3 videos.
+- IndexedDB storage, local preview, download, selection, and deletion.
+- Event validation before capture and repeat validation while the page is open.
+- Automatic upload queue with retries. Local captures are retained after upload.
+- Admin sign-in, dashboard, event management, QR codes, Gallery, Participants, and Settings, backed by the organizer API.
+- Admin API bearer tokens are held in memory and expire after eight hours. Reloading the page requires signing in again.
 
-The React implementation uses:
+### Backend
 
-- React
-- Vite
-- JavaScript
-- React Router
-- CSS
-- IndexedDB
-- Browser Media and Camera APIs
-- The official React Bits Heatwave JS-CSS component
-- Browser-native QR code generation for the frontend prototype
+- Node.js and Express API, bound to `127.0.0.1` by default.
+- One shared administrator username and password from backend environment variables. There is no registration or multi-user account system.
+- In-memory admin sessions, login rate limiting, protected admin routes, CORS origin allowlist, and optional HTTPS enforcement.
+- Event CRUD and open/close state persisted in JSON.
+- Public event validation and QR destinations that resolve to the matching event.
+- Photo and video uploads validated for event status, participant ID, media kind, MIME type, file signature, size, and per-event/session quotas.
+- Upload size caps of 20 MiB per photo and 100 MiB per video.
+- Uploaded files stored in separate `photos/` and `videos/` directories. Media and event metadata are stored in JSON files.
+- Authenticated APIs for event dashboard totals, private media gallery, downloads, deletion, and anonymous participant summaries.
 
-The migration does not require a backend framework or server runtime.
+Events start closed. The API rejects uploads after an event is closed, even if a participant still has its QR page open.
 
-## Application Architecture
+## Technology and architecture
 
-The React application separates responsibilities by feature:
-
-- `app/router` for route definitions.
-- `app/providers` for application-level state and browser services.
-- `components/layout` for shared page structure.
-- `components/ui` for reusable controls.
-- `components/effects` for the Heatwave atmosphere.
-- `features/home` for the homepage.
-- `features/camera` for camera permissions and capture controls.
-- `features/media` for IndexedDB and local media presentation.
-- `features/admin` for dashboard, events, participants, and gallery prototypes.
-- `hooks` for browser lifecycle behavior.
-- `services` for IndexedDB and future integration boundaries.
-
-No fake upload or authentication service is included.
-
-## Project Structure
-
-The repository may contain static assets and source files as the migration progresses.
-
-Planned React structure:
+- Frontend: React, Vite, JavaScript, React Router, CSS.
+- Local participant storage: IndexedDB.
+- Organizer API: Node.js, Express, JSON files, and local filesystem.
+- QR generation: `qrcode`.
+- Participant-site visual effect: React Bits Heatwave.
+- Tests: Node's built-in test runner and Playwright with desktop and mobile Chromium projects.
 
 ```text
 src/
-  app/
-    router/
-    providers/
-  components/
-    layout/
-    ui/
-    effects/
-  features/
-    home/
-    camera/
-    media/
-    admin/
-      dashboard/
-      events/
-      participants/
-      gallery/
-  hooks/
-  services/
-  styles/
-  types/
-  App.jsx
-  main.jsx
+  app/providers/             Admin session provider
+  components/                Shared layout and effects
+  features/home/             Homepage
+  features/camera/           Event validation and capture flow
+  features/admin/            Login, navigation, and admin pages
+  hooks/                     Camera lifecycle
+  services/                  API, IndexedDB, crop, upload queue
+  styles/                    Global, participant, and admin CSS
+server/
+  src/                       API, authentication, storage, validation
+  test/                      API tests and browser-test server harnesses
+  .env.example               Backend configuration template
+tests/                       Desktop and mobile Playwright integration tests
 ```
 
-The structure may be adjusted when needed. It should remain understandable and avoid empty folders or speculative abstractions.
+## Requirements
 
-## Installation and Development
+- Node.js 20.19+ or 22.12+ (required by the installed Vite version).
+- npm.
+- A modern browser with IndexedDB and camera support for participant capture.
+- For public event use, a frontend HTTPS deployment and a separately configured HTTPS tunnel to the organizer API.
 
-The current static application can be served from any local static server. Camera APIs require HTTPS or `localhost`.
+## Local setup
 
-The React target can use the standard Vite workflow:
+Install dependencies and configure the backend:
 
-```bash
+```powershell
 npm install
+Copy-Item server\.env.example server\.env
+```
+
+Edit `server\.env` before starting the API:
+
+- Set a unique `ADMIN_USERNAME`.
+- Set a strong `ADMIN_PASSWORD` of at least 12 characters. Do not commit this file.
+- Set `FRONTEND_ORIGINS` to the exact browser origins that will use the API, separated by commas and without URL paths.
+- Keep `REQUIRE_HTTPS=false` for local development. Set it to `true` for tunnel access.
+- Set `TRUST_PROXY` to the exact trusted proxy hop count only when required by the tunnel provider.
+- `STORAGE_DIR` defaults to `server/storage`. Use an absolute path or a path relative to the server directory to choose another location.
+
+For local frontend development, create the root environment file and point it at the local API:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+The default `.env.example` values are for local development. Then start the API and frontend in separate terminals:
+
+```powershell
+npm run dev:server
+```
+
+```powershell
 npm run dev
 ```
 
-## Build and Deployment
+Open `http://localhost:5173`. The admin login is at `/admin`; credentials are the values configured in `server/.env`. The camera route requires a valid event URL. Create an event in Admin, open it, then use its QR page or participant destination.
 
-After the React migration, production builds should use:
+## Public frontend and tunnel setup
 
-```bash
+Snapora does not select or manage a tunnel provider. Configure any provider that can expose the organizer API port to the public internet over HTTPS:
+
+1. Start the API on the organizer laptop. It binds to loopback, so do not expose the port directly through the router or an unauthenticated public listener.
+2. Configure the tunnel to forward HTTPS requests to the local API port (default `3001`).
+3. Set `REQUIRE_HTTPS=true` in `server/.env`. Configure `TRUST_PROXY` only if the provider's proxy headers and hop count have been verified.
+4. Add the exact Vercel frontend origin to `FRONTEND_ORIGINS`, for example `https://snapora-mu.vercel.app`.
+5. Set the Vercel environment variable `VITE_API_BASE_URL` to the tunnel's HTTPS base URL. Set `VITE_PUBLIC_APP_URL` to the deployed frontend origin. Redeploy the frontend after changing Vite environment variables.
+6. Restart the backend after editing `server/.env`. Keep the tunnel URL stable for the event and do not publish the backend port without HTTPS.
+
+The API URL is never hardcoded in application code. Vite environment variables are included in the frontend build, so `VITE_API_BASE_URL` must contain only the public API origin, not credentials or secrets.
+
+## Event and QR instructions
+
+1. Sign in at `/admin`.
+2. Create an event with its name and date. It starts closed.
+3. Open the event from the Events section.
+4. Open QR Codes, select the event, and download the QR or share the displayed participant destination.
+5. Scan the QR on a phone. Confirm the event name and open status appear before capture.
+6. Captures save to the participant browser first, then upload when the API is reachable. The participant's local copy remains available.
+7. Review uploaded media in Gallery or review anonymous session totals in Participants.
+8. Close the event when capture should stop. The API rejects new uploads for closed events.
+
+## Data, privacy, and backups
+
+- Participant captures are first stored in that participant's browser IndexedDB. Clearing site data, private browsing cleanup, or browser storage eviction may remove the local copy. Participants should download anything they need to keep.
+- Server-side media is stored on the organizer laptop in `STORAGE_DIR/photos/` and `STORAGE_DIR/videos/`.
+- Event and media metadata are stored in `STORAGE_DIR/events.json` and `STORAGE_DIR/media.json`.
+- Back up the entire storage directory, including both JSON files and both media directories. Stop the API before making a manual backup or restore. Keep backups encrypted and restrict access to the organizer.
+- The private Gallery is protected by backend authentication. The backend is not a cloud backup, and the shared admin credential is not per-user identity or role management.
+- Admin tokens exist only in backend memory and the current frontend page memory. Restarting the backend invalidates sessions; refreshing the frontend signs the admin out.
+- A participant ID identifies a local browser session, not a named person. The Participants page must not be interpreted as verified personal identity.
+- The organizer is responsible for a valid HTTPS tunnel, securing the laptop, managing media retention, and complying with event consent and privacy requirements.
+
+## Camera compatibility
+
+The live preview and native camera capture intentionally remain separate flows. Preview uses `getUserMedia()`; capture uses the device's native file input with camera capture hints. Browser and operating-system behavior can vary, especially for iOS HEIC/HEIF image decoding and video MIME types.
+
+Photo crop is processed locally with browser image decoding and canvas encoding. If a browser cannot decode an image, the capture is not saved. Physical iOS and Android camera tests and testing with a real public tunnel are still required before relying on those environments for an event.
+
+## Environment variables
+
+### Frontend `.env`
+
+| Variable | Purpose |
+| --- | --- |
+| `VITE_API_BASE_URL` | Organizer API origin. Use `http://localhost:3001` locally and the provider's HTTPS tunnel URL for public event access. |
+| `VITE_PUBLIC_APP_URL` | Public frontend origin used to build QR destinations. Use the deployed Vercel origin for public events. |
+
+### Backend `server/.env`
+
+| Variable | Purpose |
+| --- | --- |
+| `PORT` | Local API port, default `3001`. |
+| `FRONTEND_ORIGINS` | Comma-separated exact frontend origins allowed by CORS. |
+| `ADMIN_USERNAME` | Shared administrator username. |
+| `ADMIN_PASSWORD` | Shared administrator password, minimum 12 characters. |
+| `STORAGE_DIR` | Local storage directory, default `server/storage`. |
+| `TRUST_PROXY` | `0` by default. Set only to a verified trusted proxy setting or hop count for tunnel HTTPS detection. |
+| `REQUIRE_HTTPS` | Set to `true` to reject non-HTTPS requests. Defaults to true in production unless explicitly disabled. |
+
+Never put backend credentials in frontend variables, source files, or Git.
+
+## Build and tests
+
+```powershell
 npm run build
+npm run test:server
+npm run test:e2e
+git diff --check
+```
+
+The API tests cover credentials, unauthenticated access, event CRUD and validation, QR event resolution, closed-event upload rejection, media validation and persistence, private gallery APIs, and participant summaries. Playwright exercises the desktop and mobile Chromium flows, including admin login, event creation/opening, QR destination, capture ratio, participant upload, private gallery preview, and participant records. These automated browser tests use generated files and simulated camera hardware; they do not replace physical-device testing.
+
+To run the production frontend locally after building:
+
+```powershell
 npm run preview
 ```
 
-Deployment is expected to remain a static frontend deployment. The camera experience must be hosted on HTTPS or localhost.
+The API must be started separately with `npm run start:server`.
 
-The project should not be deployed or pushed during implementation unless explicitly requested.
+## Known limitations and roadmap
 
-## Known Limitations
+- One shared admin credential; no registration, per-admin accounts, or role management.
+- Admin session state is in memory and resets on backend restart.
+- The backend and uploaded media depend on the organizer laptop and its storage. There is no external database or cloud storage.
+- Reliable tunnel uptime and provider-specific trusted proxy behavior depend on deployment configuration.
+- Physical iOS and Android capture, native picker cancellation behavior, HEIC/HEIF handling, and public tunnel operation need real-device testing.
+- The product does not include participant accounts, a public gallery, filters, manual gallery-file upload, or a general media editor.
 
-- No backend or real event routing.
-- No real QR code event resolution.
-- No administrator authentication.
-- No media uploads or cloud storage.
-- No public or private server-backed gallery.
-- Media remains in browser-local IndexedDB storage.
-- Clearing site data removes local captures.
-- Browser support varies for camera access and native capture.
-- Capture limits are enforced in the frontend and are not secure server quotas.
-- Private browsing, storage eviction, and browser quota limits can prevent saves.
-- The existing live preview and native device capture are browser-dependent.
-
-## Status Labels
-
-- **Implemented:** the static browser capture and local media behavior currently in the repository.
-- **Frontend prototype:** planned React interfaces using mock event, participant, and media data.
-- **Planned backend:** authentication, uploads, event APIs, and server-backed private galleries.
-
-## Roadmap
-
-1. Complete product documentation.
-2. Migrate the static application to React and Vite.
-3. Preserve the existing camera and IndexedDB behavior.
-4. Add the MACE design system and subtle Heatwave atmosphere.
-5. Redesign the homepage and camera experience.
-6. Audit capture behavior and perform browser regressions.
-7. Build the mock Admin Event frontend.
-8. Run final build and accessibility checks.
-9. Integrate a backend in a future implementation phase.
+Future work may add configurable retention and consent workflows, operational backup automation, and stronger multi-administrator account management if the product requirements change. This release intentionally does not implement those features.

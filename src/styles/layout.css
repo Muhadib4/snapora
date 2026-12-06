@@ -61,6 +61,18 @@
   object-fit: contain;
 }
 .site-main { position: relative; z-index: 1; width: 100%; }
+.site-footer {
+  position: relative;
+  z-index: 1;
+  width: min(1180px, calc(100% - 48px));
+  margin-inline: auto;
+  padding: 18px 0 24px;
+  border-top: 1px solid rgba(41,38,49,0.14);
+  color: #56515D;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.site-footer p { max-width: 720px; margin: 0; }
 
 @media (max-width: 760px) {
   .site-header {
@@ -84,4 +96,5 @@
   .nav-link { flex: 1; justify-content: center; }
   .mace-logo { width: 44px; height: 50px; grid-column: 2; grid-row: 1; }
   .site-main { padding-bottom: 84px; }
+  .site-footer { width: calc(100% - 36px); padding-bottom: calc(92px + env(safe-area-inset-bottom)); }
 }
