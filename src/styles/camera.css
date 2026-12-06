@@ -34,6 +34,8 @@
 .camera-status, .camera-error { margin: 14px 0 0; font-size: 14px; }
 .camera-status { color: var(--muted); }
 .camera-error { color: #963629; }
+.camera-warning, .event-closed-message { margin: 12px 0 0; color: #6B5120; line-height: 1.5; }
+.retry-uploads { margin-top: 12px; }
 .session-panel { border: 1px solid var(--line); border-radius: 12px; background: rgba(253,251,245,0.92); padding: 24px; }
 .session-panel h2 { margin-bottom: 22px; font-size: 30px; }
 .quota-row { display: flex; justify-content: space-between; gap: 12px; margin-top: 12px; font-size: 15px; }
@@ -51,6 +53,8 @@
 .media-card { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
 .media-card > img, .media-card > video { width: 100%; height: auto; display: block; object-fit: cover; background: var(--charcoal); }
 .media-card-meta { display: grid; gap: 8px; padding: 12px; }
+.media-save-row { min-height: 44px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.media-save-row span { color: var(--muted); font-size: 12px; }
 .media-card-meta label { min-height: 44px; display: flex; align-items: center; gap: 8px; font-weight: 700; }
 .media-card-meta input { width: 20px; height: 20px; accent-color: var(--purple); }
 .media-card-meta a { min-height: 44px; display: inline-flex; align-items: center; color: var(--purple); font-weight: 750; }
@@ -60,7 +64,7 @@ body.camera-immersive .camera-page { position: fixed; z-index: 40; inset: 0; wid
 body.camera-immersive .camera-heading, body.camera-immersive .session-panel, body.camera-immersive .media-section { display: none; }
 body.camera-immersive .camera-layout { display: block; }
 body.camera-immersive .camera-main { height: 100%; display: grid; grid-template-rows: minmax(0, 1fr) auto auto; align-items: end; gap: 10px; }
-body.camera-immersive .capture-stage { max-height: calc(100dvh - 210px); }
+body.camera-immersive .capture-stage { max-height: calc(100dvh - 210px); aspect-ratio: var(--capture-ratio, 9 / 16); }
 body.camera-immersive .camera-controls { width: min(100%, 560px); grid-template-columns: 1fr; justify-self: center; margin: 0; }
 body.camera-immersive .mode-switch, body.camera-immersive .ratio-switch { width: 100%; }
 body.camera-immersive .mode-switch button, body.camera-immersive .ratio-switch button { flex: 1; }

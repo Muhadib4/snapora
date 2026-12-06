@@ -33,8 +33,7 @@ export default function Layout() {
         </NavLink>
         <nav className="site-nav" aria-label="Main navigation">
           <NavLink className="nav-link" to="/" end>Home</NavLink>
-          <NavLink className="nav-link" to="/capture">Capture</NavLink>
-          <NavLink className="nav-link" to="/admin">Admin</NavLink>
+          <NavLink className="nav-link" to="/#how-it-works">Event QR</NavLink>
         </nav>
         <img
           className="mace-logo"
@@ -47,6 +46,9 @@ export default function Layout() {
       <main className="site-main" id="main">
         <Outlet />
       </main>
+      <footer className="site-footer">
+        <p>Local captures stay in this browser. An event copy uploads to the organizer's private gallery when connected.</p>
+      </footer>
     </div>
   );
 }
