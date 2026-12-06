@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir } from "node:fs/promises";
-import path from "node:path";
+import { Readable } from "node:stream";
 import cors from "cors";
 import express from "express";
 import { rateLimit } from "express-rate-limit";
@@ -36,11 +35,36 @@ function mediaPublic(record) {
   const publicRecord = { ...record };
   delete publicRecord.filename;
   delete publicRecord.clientMediaId;
+  delete publicRecord.objectId;
   return publicRecord;
 }
 
-export async function createApp({ config, storageDir = config.storageDir } = {}) {
-  const store = new EventMediaStore(storageDir);
+function byteRange(header, size) {
+  if (!header) return { range: null, invalid: false };
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!match || size <= 0 || (!match[1] && !match[2])) return { range: null, invalid: true };
+
+  let start;
+  let end;
+  if (!match[1]) {
+    const suffixLength = Number(match[2]);
+    if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) return { range: null, invalid: true };
+    start = Math.max(0, size - suffixLength);
+    end = size - 1;
+  } else {
+    start = Number(match[1]);
+    end = match[2] ? Number(match[2]) : size - 1;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= size || start > end) {
+      return { range: null, invalid: true };
+    }
+    end = Math.min(end, size - 1);
+  }
+  return { range: { start, length: end - start + 1 }, invalid: false };
+}
+
+export async function createApp({ config, storageDir = config.storageDir, mediaStorage } = {}) {
+  if (!mediaStorage) throw new Error("A Sia media storage adapter is required.");
+  const store = new EventMediaStore(storageDir, mediaStorage);
   await store.initialize();
   const sessions = new AdminSessions(config);
   const app = express();
@@ -86,6 +110,37 @@ export async function createApp({ config, storageDir = config.storageDir } = {})
     }
     req.adminToken = token;
     return next();
+  };
+
+  const streamMedia = async (req, res, next, item, attachment) => {
+    try {
+      const size = Number(item.size);
+      if (!Number.isSafeInteger(size) || size < 0 || !item.objectId) {
+        throw new ApiError(500, "MEDIA_METADATA_INVALID", "The media record is incomplete.");
+      }
+      const { range, invalid } = byteRange(req.get("range"), size);
+      if (invalid) {
+        res.set("Content-Range", `bytes */${size}`);
+        throw new ApiError(416, "INVALID_RANGE", "The requested media range is not valid.");
+      }
+      const { stream, size: storedSize } = await mediaStorage.streamObject(item.objectId, range);
+      if (storedSize !== size) throw new Error("Sia object size does not match the stored media metadata.");
+      res.status(range ? 206 : 200);
+      res.set("Content-Type", item.mimeType);
+      res.set("Accept-Ranges", "bytes");
+      res.set("Cache-Control", "private, no-store");
+      res.set("Content-Disposition", `${attachment ? "attachment" : "inline"}; filename="snapora-${item.kind}-${item.id}.${extensionForMime(item.mimeType)}"`);
+      res.set("Content-Length", String(range?.length ?? size));
+      if (range) res.set("Content-Range", `bytes ${range.start}-${range.start + range.length - 1}/${size}`);
+      const source = Readable.fromWeb(stream);
+      source.on("error", (error) => {
+        if (!res.headersSent) next(error);
+        else res.destroy(error);
+      });
+      source.pipe(res);
+    } catch (error) {
+      next(error);
+    }
   };
 
   app.get("/api/health", (req, res) => res.json({ status: "ok" }));
@@ -192,21 +247,14 @@ export async function createApp({ config, storageDir = config.storageDir } = {})
     if (!EVENT_ID.test(req.params.mediaId)) return next(new ApiError(400, "INVALID_MEDIA_ID", "The media ID is invalid."));
     const item = store.getMedia(req.params.mediaId);
     if (!item) return next(new ApiError(404, "MEDIA_NOT_FOUND", "This media item does not exist."));
-    res.type(item.mimeType);
-    res.set("Content-Disposition", `inline; filename="snapora-${item.kind}-${item.id}.${extensionForMime(item.mimeType)}"`);
-    return res.sendFile(store.getMediaPath(item), (error) => {
-      if (error && !res.headersSent) next(new ApiError(404, "MEDIA_NOT_FOUND", "This media file is unavailable."));
-    });
+    return streamMedia(req, res, next, item, false);
   });
 
   app.get("/api/admin/media/:mediaId/download", (req, res, next) => {
     if (!EVENT_ID.test(req.params.mediaId)) return next(new ApiError(400, "INVALID_MEDIA_ID", "The media ID is invalid."));
     const item = store.getMedia(req.params.mediaId);
     if (!item) return next(new ApiError(404, "MEDIA_NOT_FOUND", "This media item does not exist."));
-    const filename = `snapora-${item.kind}-${item.id}.${extensionForMime(item.mimeType)}`;
-    return res.download(store.getMediaPath(item), filename, (error) => {
-      if (error && !res.headersSent) next(new ApiError(404, "MEDIA_NOT_FOUND", "This media file is unavailable."));
-    });
+    return streamMedia(req, res, next, item, true);
   });
 
   app.delete("/api/admin/media/:mediaId", async (req, res, next) => {
@@ -253,17 +301,9 @@ export async function createApp({ config, storageDir = config.storageDir } = {})
     req.mediaKind = kind;
     return next();
   }, (req, res, next) => {
-    const directory = req.mediaKind === "photo" ? store.photosDir : store.videosDir;
     const upload = multer({
       storage: multer.diskStorage({
-        destination: async (request, file, callback) => {
-          try {
-            await mkdir(directory, { recursive: true });
-            callback(null, directory);
-          } catch (error) {
-            callback(error);
-          }
-        },
+        destination: (request, file, callback) => callback(null, store.stagingDir),
         filename: (request, file, callback) => {
           const extension = extensionForMime(file.mimetype);
           callback(null, `${randomUUID()}.${extension || "bin"}`);
@@ -290,19 +330,20 @@ export async function createApp({ config, storageDir = config.storageDir } = {})
       return next();
     });
   }, async (req, res, next) => {
+    let objectId;
+    let persisted = false;
     try {
       const file = req.file;
       if (!file) throw new ApiError(400, "FILE_REQUIRED", "Attach one photo or video file.");
       if (!(await hasValidSignature(file.path, file.mimetype))) {
-        await removeUploadedFile(file.path);
         throw new ApiError(415, "INVALID_MEDIA_CONTENT", "The file content does not match its media type.");
       }
       const event = store.getEvent(req.params.eventId);
       if (!event || event.status !== "open") {
-        await removeUploadedFile(file.path);
         throw new ApiError(event ? 409 : 404, event ? "EVENT_CLOSED" : "EVENT_NOT_FOUND",
           event ? "This event is closed and cannot receive new media." : "This event link is not valid.");
       }
+      objectId = await mediaStorage.uploadFile(file.path);
       const record = {
         id: randomUUID(),
         clientMediaId: req.clientMediaId,
@@ -310,24 +351,43 @@ export async function createApp({ config, storageDir = config.storageDir } = {})
         participantId: req.participantId,
         kind: req.mediaKind,
         mimeType: file.mimetype,
-        filename: path.basename(file.filename),
+        objectId,
         size: file.size,
         createdAt: new Date().toISOString(),
       };
       const result = await store.createMedia(record);
       if (result.error) {
-        await removeUploadedFile(file.path);
         throw new ApiError(result.error === "EVENT_CLOSED" ? 409 : 404,
           result.error, result.error === "EVENT_CLOSED"
             ? "This event is closed and cannot receive new media."
             : "This event link is not valid.");
       }
-      return res.status(201).json({ media: mediaPublic(result.media) });
+      persisted = result.media.objectId === objectId;
+      if (!persisted) {
+        const duplicateObjectId = objectId;
+        objectId = null;
+        await mediaStorage.deleteObjects([duplicateObjectId]);
+      }
+      return res.status(persisted ? 201 : 200).json({ media: mediaPublic(result.media) });
     } catch (error) {
-      if (req.file?.path) await removeUploadedFile(req.file.path);
+      if (objectId && !persisted) {
+        try {
+          await mediaStorage.deleteObjects([objectId]);
+        } catch (cleanupError) {
+          console.error("Sia media cleanup failed after an unsuccessful upload.");
+          error = new AggregateError([error, cleanupError], "Media upload failed and its Sia object could not be fully removed.");
+        }
+      }
       return next(error);
     } finally {
       req.uploadReservation.release();
+      if (req.file?.path) {
+        try {
+          await removeUploadedFile(req.file.path);
+        } catch {
+          console.error("Temporary media staging cleanup failed.");
+        }
+      }
     }
   });
 

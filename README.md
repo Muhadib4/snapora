@@ -1,8 +1,8 @@
 # Snapora
 
-Snapora is an event photo booth for participants to capture photos and videos on their own devices. Organizers manage events and receive participant captures in a private gallery hosted on the organizer's laptop.
+Snapora is an event photo booth for participants to capture photos and videos on their own devices. Organizers manage events through a private backend on their laptop; participant media is pinned to Sia Storage and listed in the authenticated Admin Gallery.
 
-The frontend is hosted separately from the local organizer API. The API and media files stay on the organizer's machine; public access requires an HTTPS tunnel configured by the organizer.
+The frontend is hosted separately from the local organizer API. Event metadata stays on the organizer's machine, while media objects are stored on Sia. Public access to the organizer API requires an HTTPS tunnel configured by the organizer.
 
 ## Product purpose
 
@@ -21,7 +21,7 @@ Participants do not sign in and cannot view other participants' captures. There 
 
 ### Organizer flow
 
-An administrator signs in with the one shared credential configured on the backend, then creates events, opens or closes them, generates event QR codes, and reviews real uploads in the private Gallery and Participants sections. The current backend is local to the organizer's laptop. It is not a hosted cloud service.
+An administrator signs in with the one shared credential configured on the backend, then creates events, opens or closes them, generates event QR codes, and reviews real uploads in the private Gallery and Participants sections. The Express backend and event metadata run on the organizer's laptop. Media objects are uploaded and pinned to Sia Storage through the backend.
 
 ## Product principles
 
@@ -72,16 +72,19 @@ The interface uses the official transparent MACE mark at `public/img/Logo Mace -
 - Public event validation and QR destinations that resolve to the matching event.
 - Photo and video uploads validated for event status, participant ID, media kind, MIME type, file signature, size, and per-event/session quotas.
 - Upload size caps of 20 MiB per photo and 100 MiB per video.
-- Uploaded files stored in separate `photos/` and `videos/` directories. Media and event metadata are stored in JSON files.
+- Photo and video uploads stream from temporary disk staging to Sia Storage and are pinned before a success response. JSON metadata stores each Sia object ID.
+- Authenticated Gallery previews and downloads stream Sia object data, including byte-range responses used by video playback. Deletion removes the object from the indexer and prunes slabs no longer referenced by any object.
 - Authenticated APIs for event dashboard totals, private media gallery, downloads, deletion, and anonymous participant summaries.
 
 Events start closed. The API rejects uploads after an event is closed, even if a participant still has its QR page open.
+Failed uploads do not create media metadata. If saving metadata fails after a successful pin, the backend attempts to delete the new object and prune unused slabs. It does not silently fall back to local media storage when Sia is unavailable.
 
 ## Technology and architecture
 
 - Frontend: React, Vite, JavaScript, React Router, CSS.
 - Local participant storage: IndexedDB.
-- Organizer API: Node.js, Express, JSON files, and local filesystem.
+- Organizer API: Node.js, Express, JSON metadata, and `@siafoundation/sia-storage`.
+- Media objects: pinned on Sia Storage; event and media metadata remain on the organizer's laptop.
 - QR generation: `qrcode`.
 - Participant-site visual effect: React Bits Heatwave.
 - Tests: Node's built-in test runner and Playwright with desktop and mobile Chromium projects.
@@ -97,9 +100,9 @@ src/
   services/                  API, IndexedDB, crop, upload queue
   styles/                    Global, participant, and admin CSS
 server/
-  src/                       API, authentication, storage, validation
-  test/                      API tests and browser-test server harnesses
-  .env.example               Backend configuration template
+  src/                           API, authentication, Sia adapter, metadata
+  test/                          API tests, adapter tests, browser harnesses
+  .env.example                   Backend configuration template
 tests/                       Desktop and mobile Playwright integration tests
 ```
 
@@ -124,6 +127,9 @@ Edit `server\.env` before starting the API:
 - Set a unique `ADMIN_USERNAME`.
 - Set a strong `ADMIN_PASSWORD` of at least 12 characters. Do not commit this file.
 - Set `FRONTEND_ORIGINS` to the exact browser origins that will use the API, separated by commas and without URL paths.
+- Set `SIA_APP_ID` and `SIA_APP_KEY` from the Sia Storage application credentials. Each must be 32 bytes encoded as 64 hexadecimal characters. Keep the key only in `server/.env`, never in Vite environment variables or frontend source.
+- `SIA_INDEXER_URL` defaults to `https://sia.storage`. Use another HTTPS URL only if that is the indexer configured for your Sia account.
+- `SIA_SERVICE_URL` identifies Snapora to the indexer and defaults to the deployed frontend URL.
 - Keep `REQUIRE_HTTPS=false` for local development. Set it to `true` for tunnel access.
 - Set `TRUST_PROXY` to the exact trusted proxy hop count only when required by the tunnel provider.
 - `STORAGE_DIR` defaults to `server/storage`. Use an absolute path or a path relative to the server directory to choose another location.
@@ -173,10 +179,10 @@ The API URL is never hardcoded in application code. Vite environment variables a
 ## Data, privacy, and backups
 
 - Participant captures are first stored in that participant's browser IndexedDB. Clearing site data, private browsing cleanup, or browser storage eviction may remove the local copy. Participants should download anything they need to keep.
-- Server-side media is stored on the organizer laptop in `STORAGE_DIR/photos/` and `STORAGE_DIR/videos/`.
+- Server-side media is stored as pinned Sia objects. The organizer's JSON metadata maps each capture to its Sia object ID.
 - Event and media metadata are stored in `STORAGE_DIR/events.json` and `STORAGE_DIR/media.json`.
-- Back up the entire storage directory, including both JSON files and both media directories. Stop the API before making a manual backup or restore. Keep backups encrypted and restrict access to the organizer.
-- The private Gallery is protected by backend authentication. The backend is not a cloud backup, and the shared admin credential is not per-user identity or role management.
+- Back up both JSON files and securely back up `server/.env`, which contains the Sia App Key and shared admin credentials. Protect these backups and restrict access to the organizer. Sia object data itself is stored by Sia, not in the local metadata backup.
+- The private Gallery is protected by backend authentication. The shared admin credential is not per-user identity or role management.
 - Admin tokens exist only in backend memory and the current frontend page memory. Restarting the backend invalidates sessions; refreshing the frontend signs the admin out.
 - A participant ID identifies a local browser session, not a named person. The Participants page must not be interpreted as verified personal identity.
 - The organizer is responsible for a valid HTTPS tunnel, securing the laptop, managing media retention, and complying with event consent and privacy requirements.
@@ -204,7 +210,11 @@ Photo crop is processed locally with browser image decoding and canvas encoding.
 | `FRONTEND_ORIGINS` | Comma-separated exact frontend origins allowed by CORS. |
 | `ADMIN_USERNAME` | Shared administrator username. |
 | `ADMIN_PASSWORD` | Shared administrator password, minimum 12 characters. |
-| `STORAGE_DIR` | Local storage directory, default `server/storage`. |
+| `STORAGE_DIR` | Local directory for event/media JSON, upload staging, and migration from the previous filesystem media store. |
+| `SIA_APP_ID` | 32-byte Sia application ID, encoded as 64 hexadecimal characters. |
+| `SIA_APP_KEY` | 32-byte Sia application key, encoded as 64 hexadecimal characters. Secret. |
+| `SIA_INDEXER_URL` | HTTPS Sia indexer URL, default `https://sia.storage`. |
+| `SIA_SERVICE_URL` | Snapora service URL sent as app metadata, defaults to the deployed frontend. |
 | `TRUST_PROXY` | `0` by default. Set only to a verified trusted proxy setting or hop count for tunnel HTTPS detection. |
 | `REQUIRE_HTTPS` | Set to `true` to reject non-HTTPS requests. Defaults to true in production unless explicitly disabled. |
 
@@ -233,7 +243,8 @@ The API must be started separately with `npm run start:server`.
 
 - One shared admin credential; no registration, per-admin accounts, or role management.
 - Admin session state is in memory and resets on backend restart.
-- The backend and uploaded media depend on the organizer laptop and its storage. There is no external database or cloud storage.
+- Event/media metadata and Sia credentials depend on the organizer's laptop and its backups. Media availability depends on Sia Storage and a valid App Key; there is no local media fallback.
+- Previously stored local media is migrated to Sia at backend startup. If an old media file is missing or cannot be pinned, startup fails rather than silently dropping the record.
 - Reliable tunnel uptime and provider-specific trusted proxy behavior depend on deployment configuration.
 - Physical iOS and Android capture, native picker cancellation behavior, HEIC/HEIF handling, and public tunnel operation need real-device testing.
 - The product does not include participant accounts, a public gallery, filters, manual gallery-file upload, or a general media editor.
