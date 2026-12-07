@@ -49,15 +49,17 @@
 .gallery-filter { margin-bottom: 18px; }
 .gallery-filter button span { margin-left: 5px; opacity: 0.75; }
 .empty-gallery { min-height: 140px; display: grid; align-content: center; border-top: 1px solid var(--line); color: var(--muted); }
-.gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 16px; }
 .media-card { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
-.media-card > img, .media-card > video { width: 100%; height: auto; display: block; object-fit: cover; background: var(--charcoal); }
+.media-card > img, .media-card > video { width: 100%; height: auto; display: block; object-fit: contain; background: var(--charcoal); }
 .media-card-meta { display: grid; gap: 8px; padding: 12px; }
 .media-save-row { min-height: 44px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .media-save-row span { color: var(--muted); font-size: 12px; }
 .media-card-meta label { min-height: 44px; display: flex; align-items: center; gap: 8px; font-weight: 700; }
 .media-card-meta input { width: 20px; height: 20px; accent-color: var(--purple); }
 .media-card-meta a { min-height: 44px; display: inline-flex; align-items: center; color: var(--purple); font-weight: 750; }
+.gallery-sentinel { height: 1px; }
+.gallery-loading { margin: 12px 0; color: var(--muted); font-size: 13px; text-align: center; }
+.gallery-load-more { display: flex; margin: 12px auto 0; }
 
 body.camera-immersive { overflow: hidden; }
 body.camera-immersive .camera-page { position: fixed; z-index: 40; inset: 0; width: 100%; height: 100dvh; overflow-y: auto; background: var(--charcoal); padding: 12px; }

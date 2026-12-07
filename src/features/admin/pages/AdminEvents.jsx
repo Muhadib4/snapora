@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { adminPath } from "../../../app/adminRoute";
 import { useAdminApi } from "../../../app/providers/AdminAuthProvider";
 import AdminPageHeader from "./AdminPageHeader";
 
@@ -128,7 +129,7 @@ export default function AdminEvents() {
                       <div className="row-actions">
                         <button type="button" onClick={() => startEdit(event)}>Edit</button>
                         <button type="button" onClick={() => changeStatus(event)}>{event.status === "open" ? "Close" : "Open"}</button>
-                        <Link to={`/admin/qr?event=${encodeURIComponent(event.id)}`}>QR code</Link>
+                        <Link to={`${adminPath("qr")}?event=${encodeURIComponent(event.id)}`}>QR code</Link>
                         <button className="danger-action" type="button" onClick={() => deleteEvent(event)}>Delete</button>
                       </div>
                     </td>

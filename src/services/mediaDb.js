@@ -1,6 +1,6 @@
 const DATABASE_NAME = "snapora-captures";
 const STORE_NAME = "media";
-const DATABASE_VERSION = 2;
+const DATABASE_VERSION = 3;
 const PHOTO_LIMIT = 10;
 const VIDEO_LIMIT = 3;
 
@@ -27,6 +27,18 @@ function openDatabase() {
       if (!store.indexNames.contains("eventId")) {
         store.createIndex("eventId", "eventId", { unique: false });
       }
+      if (!store.indexNames.contains("sessionCreatedAt")) {
+        store.createIndex("sessionCreatedAt", ["sessionId", "createdAt"], { unique: false });
+      }
+      if (!store.indexNames.contains("sessionEventCreatedAt")) {
+        store.createIndex("sessionEventCreatedAt", ["sessionId", "eventId", "createdAt"], { unique: false });
+      }
+      if (!store.indexNames.contains("sessionKind")) {
+        store.createIndex("sessionKind", ["sessionId", "kind"], { unique: false });
+      }
+      if (!store.indexNames.contains("sessionEventKind")) {
+        store.createIndex("sessionEventKind", ["sessionId", "eventId", "kind"], { unique: false });
+      }
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error || new Error("Could not open local storage."));
@@ -49,6 +61,38 @@ function runRequest(database, mode, operation) {
   });
 }
 
+function readPage(database, indexName, lower, upper, offset, limit) {
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(STORE_NAME, "readonly");
+    const request = transaction.objectStore(STORE_NAME)
+      .index(indexName)
+      .openCursor(IDBKeyRange.bound(lower, upper), "prev");
+    const items = [];
+    let skipped = 0;
+    let hasMore = false;
+
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      if (skipped < offset) {
+        skipped += 1;
+        cursor.continue();
+        return;
+      }
+      if (items.length === limit) {
+        hasMore = true;
+        return;
+      }
+      items.push(cursor.value);
+      cursor.continue();
+    };
+    request.onerror = () => reject(request.error || new Error("Could not read saved captures."));
+    transaction.oncomplete = () => resolve({ items, hasMore });
+    transaction.onerror = () => reject(transaction.error || new Error("Could not read saved captures."));
+    transaction.onabort = () => reject(transaction.error || new Error("The capture query was cancelled."));
+  });
+}
+
 export async function createMediaRepository() {
   if (!window.indexedDB) throw new Error("This browser does not support local media storage.");
   const database = await openDatabase();
@@ -61,6 +105,20 @@ export async function createMediaRepository() {
     async load(eventId) {
       const items = await runRequest(database, "readonly", (store) => store.getAll());
       return items.filter((item) => item.sessionId === sessionId && (!eventId || item.eventId === eventId));
+    },
+    async loadPage(eventId, offset, limit) {
+      if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1) {
+        throw new RangeError("Capture page offset and limit must be non-negative integers.");
+      }
+      const indexName = eventId ? "sessionEventCreatedAt" : "sessionCreatedAt";
+      const lower = eventId ? [sessionId, eventId, ""] : [sessionId, ""];
+      const upper = eventId ? [sessionId, eventId, "\uffff"] : [sessionId, "\uffff"];
+      return readPage(database, indexName, lower, upper, offset, limit);
+    },
+    async count(kind, eventId) {
+      const indexName = eventId ? "sessionEventKind" : "sessionKind";
+      const key = eventId ? [sessionId, eventId, kind] : [sessionId, kind];
+      return runRequest(database, "readonly", (store) => store.index(indexName).count(key));
     },
     async add(kind, blob, { eventId, ratio } = {}) {
       return new Promise((resolve, reject) => {

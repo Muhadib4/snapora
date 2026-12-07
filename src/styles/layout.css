@@ -73,6 +73,19 @@
   line-height: 1.5;
 }
 .site-footer p { max-width: 720px; margin: 0; }
+.site-footer-access {
+  min-width: 44px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 8px;
+  padding: 0 8px;
+  color: #56515D;
+  font-size: 12px;
+  text-decoration: none;
+}
+.site-footer-access:hover { text-decoration: underline; text-underline-offset: 3px; }
 
 @media (max-width: 760px) {
   .site-header {

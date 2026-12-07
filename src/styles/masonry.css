@@ -1,0 +1,28 @@
+.masonry-grid {
+  columns: 1;
+  column-gap: 16px;
+}
+
+.masonry-grid > * {
+  display: inline-block;
+  width: 100%;
+  margin: 0 0 16px;
+  vertical-align: top;
+  break-inside: avoid;
+}
+
+@media (min-width: 520px) {
+  .masonry-grid { columns: 2; }
+}
+
+@media (min-width: 880px) {
+  .masonry-grid { columns: 3; }
+}
+
+@media (min-width: 1200px) {
+  .masonry-grid { columns: 4; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .masonry-grid { scroll-behavior: auto; }
+}

@@ -1,5 +1,7 @@
 import { expect, test } from "playwright/test";
+import { randomUUID } from "node:crypto";
 import { deflateSync } from "node:zlib";
+import { ADMIN_PATH } from "../src/app/adminRoute.js";
 
 const ADMIN = { username: "e2e-admin", password: "e2e-shared-admin-password" };
 
@@ -50,8 +52,31 @@ function createPng(width = 64, height = 128) {
   ]);
 }
 
+async function latestStoredPhotoDimensions(page) {
+  return page.evaluate(async () => {
+    const request = indexedDB.open("snapora-captures", 3);
+    const database = await new Promise((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const records = await new Promise((resolve, reject) => {
+      const read = database.transaction("media", "readonly").objectStore("media").getAll();
+      read.onsuccess = () => resolve(read.result);
+      read.onerror = () => reject(read.error);
+    });
+    database.close();
+    const latest = records
+      .filter((record) => record.kind === "photo")
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
+    const bitmap = await createImageBitmap(latest.blob);
+    const dimensions = [bitmap.width, bitmap.height];
+    bitmap.close();
+    return dimensions;
+  });
+}
+
 async function signIn(page) {
-  await page.goto("/admin");
+  await page.goto(ADMIN_PATH);
   await expect(page.getByRole("heading", { name: "Admin sign in" })).toBeVisible();
   await page.getByLabel("Username").fill(ADMIN.username);
   await page.getByLabel("Password").fill(ADMIN.password);
@@ -67,8 +92,18 @@ test("event admin, QR, local camera captures, uploads and private media pages wo
   await page.goto("/");
   await expect(page.getByRole("heading", { name: /Your event\./ })).toBeVisible();
   await expect(page.getByRole("link", { name: /Admin/ })).toHaveCount(0);
+  const staffSignInLink = page.getByRole("link", { name: "Staff sign in" });
+  await expect(staffSignInLink).toBeVisible();
+  await page.goto("/admin");
+  await expect(page).toHaveURL("/");
+  await expect(page.getByRole("heading", { name: /Your event\./ })).toBeVisible();
   const homepageOverflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
   expect(homepageOverflow).toBe(false);
+  await staffSignInLink.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/_snp\/[a-f0-9]+$/);
+  await expect(page.getByRole("heading", { name: "Admin sign in" })).toBeVisible();
+  await page.goto("/");
   await page.getByRole("link", { name: "How to join an event" }).click();
   await expect(page).toHaveURL(/#how-it-works$/);
 
@@ -112,6 +147,8 @@ test("event admin, QR, local camera captures, uploads and private media pages wo
   await page.goto(participantUrl.toString());
   await expect(page.getByRole("heading", { name: "Capture this moment." })).toBeVisible();
   await expect(page.getByText(eventName)).toBeVisible();
+  const cameraOverflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+  expect(cameraOverflow).toBe(false);
   await expect(page.getByRole("button", { name: "9:16" })).toHaveClass(/is-active/);
   await expect(page.getByRole("button", { name: "Enable preview" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Take photo", exact: true })).toBeEnabled();
@@ -144,8 +181,7 @@ test("event admin, QR, local camera captures, uploads and private media pages wo
     await expect(page.getByRole("button", { name: `Photos ${index + 1}` })).toBeVisible();
     const savedPhoto = page.locator(".media-card img").first();
     await expect(savedPhoto).toBeVisible();
-    await expect.poll(async () => savedPhoto.evaluate((image) => image.complete && image.naturalWidth > 0)).toBe(true);
-    const dimensions = await savedPhoto.evaluate((image) => [image.naturalWidth, image.naturalHeight]);
+    const dimensions = await latestStoredPhotoDimensions(page);
     expect(dimensions[0] / dimensions[1]).toBeCloseTo(expectedRatio, 2);
     await expect(page.locator("video.camera-preview")).toBeVisible();
     if (index === 0) {
@@ -176,7 +212,60 @@ test("event admin, QR, local camera captures, uploads and private media pages wo
     page.getByRole("link", { name: "Save video" }).click(),
   ]);
   expect(localVideoDownload.suggestedFilename()).toMatch(/\.mp4$/);
-  await page.getByRole("button", { name: "Photos 3" }).click();
+  const paginationParticipantId = randomUUID();
+  const paginationPng = createPng();
+  const extraUploads = await Promise.all(Array.from({ length: 5 }, (_, index) => page.request.post(
+    `http://127.0.0.1:3001/api/public/events/${eventId}/media`,
+    {
+      headers: {
+        "X-Participant-Id": paginationParticipantId,
+        "X-Capture-Id": randomUUID(),
+        "X-Media-Kind": "photo",
+      },
+      multipart: {
+        file: { name: `pagination-${index}.png`, mimeType: "image/png", buffer: paginationPng },
+      },
+    },
+  )));
+  for (const response of extraUploads) expect(response.ok()).toBe(true);
+  await page.evaluate(async ({ currentEventId, pngBase64 }) => {
+    const request = indexedDB.open("snapora-captures", 3);
+    const database = await new Promise((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const sessionId = localStorage.getItem("snapora-session-id");
+    const bytes = Uint8Array.from(atob(pngBase64), (character) => character.charCodeAt(0));
+    const transaction = database.transaction("media", "readwrite");
+    const store = transaction.objectStore("media");
+    for (let index = 0; index < 5; index += 1) {
+      store.add({
+        id: crypto.randomUUID(),
+        sessionId,
+        eventId: currentEventId,
+        kind: "photo",
+        blob: new Blob([bytes], { type: "image/png" }),
+        ratio: "9:16",
+        uploadStatus: "uploaded",
+        uploadAttempts: 1,
+        nextUploadAt: 0,
+        uploadError: null,
+        createdAt: new Date(Date.now() + index).toISOString(),
+      });
+    }
+    await new Promise((resolve, reject) => {
+      transaction.oncomplete = resolve;
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
+    });
+    database.close();
+  }, { currentEventId: eventId, pngBase64: paginationPng.toString("base64") });
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Photos 8" })).toBeVisible();
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await expect.poll(() => page.locator(".media-card").count()).toBe(8);
+  const localMediaIds = await page.locator(".media-card").evaluateAll((cards) => cards.map((card) => card.dataset.mediaId));
+  expect(new Set(localMediaIds).size).toBe(localMediaIds.length);
   const [localPhotoDownload] = await Promise.all([
     page.waitForEvent("download"),
     page.getByRole("link", { name: "Save photo" }).first().click(),
@@ -184,14 +273,34 @@ test("event admin, QR, local camera captures, uploads and private media pages wo
   expect(localPhotoDownload.suggestedFilename()).toMatch(/\.png$/);
   await page.getByRole("checkbox", { name: "Select capture" }).first().check();
   await page.getByRole("button", { name: "Delete selected (1)" }).click();
-  await expect(page.getByRole("button", { name: "Photos 2" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Photos 7" })).toBeVisible();
 
   await signIn(page);
   await page.getByRole("link", { name: "Gallery", exact: true }).click();
   const galleryItem = page.locator(".gallery-item").first();
   await expect(galleryItem).toBeVisible();
   await page.locator(".gallery-filters select").nth(0).selectOption(eventId);
-  await expect(page.locator(".gallery-item")).toHaveCount(4);
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  const loadMoreServerMedia = page.getByRole("button", { name: "Load more media" });
+  if (await loadMoreServerMedia.isVisible() && await loadMoreServerMedia.isEnabled()) {
+    await loadMoreServerMedia.click();
+  }
+  await expect.poll(() => page.locator(".gallery-item").count()).toBe(9);
+  const galleryOverflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+  expect(galleryOverflow).toBe(false);
+  const originalViewport = page.viewportSize();
+  for (const [width, columns] of [[320, "1"], [390, "1"], [768, "2"], [1024, "3"], [1440, "4"]]) {
+    await page.setViewportSize({ width, height: originalViewport.height });
+    const responsiveLayout = await page.evaluate(() => ({
+      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      columns: getComputedStyle(document.querySelector(".admin-gallery-grid")).columnCount,
+    }));
+    expect(responsiveLayout.overflow).toBe(false);
+    expect(responsiveLayout.columns).toBe(columns);
+  }
+  await page.setViewportSize(originalViewport);
+  const serverMediaIds = await page.locator(".gallery-item").evaluateAll((cards) => cards.map((card) => card.dataset.mediaId));
+  expect(new Set(serverMediaIds).size).toBe(serverMediaIds.length);
   await page.locator(".gallery-filters select").nth(1).selectOption("video");
   await expect(page.locator(".gallery-item")).toHaveCount(1);
   await page.locator(".gallery-item").getByRole("button", { name: "Preview", exact: true }).click();
@@ -200,6 +309,15 @@ test("event admin, QR, local camera captures, uploads and private media pages wo
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.locator(".gallery-filters select").nth(1).selectOption("photo");
+  await expect(page.locator(".gallery-item")).toHaveCount(8);
+  await page.locator(".gallery-item").nth(0).getByRole("checkbox").check();
+  await page.locator(".gallery-item").nth(1).getByRole("checkbox").check();
+  await expect(page.getByRole("button", { name: "Download selected (2) as ZIP" })).toBeEnabled();
+  const [zipDownload] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Download selected (2) as ZIP" }).click(),
+  ]);
+  expect(zipDownload.suggestedFilename()).toMatch(/\.zip$/);
   const photoTile = page.locator(".gallery-item").filter({ hasText: eventName }).filter({ hasText: "photo" }).first();
   await expect(photoTile).toBeVisible();
   const [serverPhotoDownload] = await Promise.all([
@@ -209,17 +327,25 @@ test("event admin, QR, local camera captures, uploads and private media pages wo
   expect(serverPhotoDownload.suggestedFilename()).toMatch(/\.png$/);
   await photoTile.getByRole("button", { name: /Preview photo/ }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
-  await expect(page.getByRole("img", { name: new RegExp(`Participant photo from ${eventName}`) })).toBeVisible();
+  const fullPhotoPreview = page.getByRole("img", { name: new RegExp(`Participant photo from ${eventName}`) });
+  await expect(fullPhotoPreview).toBeVisible();
+  await expect.poll(() => fullPhotoPreview.evaluate((image) => (
+    image.complete && image.naturalWidth > 0 && image.naturalHeight > 0
+  ))).toBe(true);
+  expect(await fullPhotoPreview.evaluate((image) => getComputedStyle(image).objectFit)).toBe("contain");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   page.once("dialog", (dialog) => dialog.accept());
   await photoTile.getByRole("button", { name: "Delete", exact: true }).click();
-  await expect(page.locator(".gallery-item")).toHaveCount(2);
+  await expect(page.locator(".gallery-item")).toHaveCount(7);
   await page.getByRole("link", { name: "Participants" }).click();
   await expect(page.getByText("Anonymous session ID")).toBeVisible();
-  await expect(page.getByRole("cell", { name: eventName })).toBeVisible();
+  const eventParticipants = page.getByRole("row").filter({ hasText: eventName });
+  await expect(eventParticipants).toHaveCount(2);
+  const paginationParticipant = eventParticipants.filter({ hasText: paginationParticipantId });
+  await expect(paginationParticipant.getByRole("cell").nth(1)).toHaveText("4");
   await page.getByLabel("Filter by event").selectOption(eventId);
-  await expect(page.getByRole("cell", { name: eventName })).toBeVisible();
+  await expect(page.getByRole("row").filter({ hasText: eventName })).toHaveCount(2);
 
   await page.getByRole("link", { name: "Events", exact: true }).click();
   const finalEventRow = page.getByRole("row").filter({ hasText: eventName });

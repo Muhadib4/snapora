@@ -55,14 +55,22 @@ export function adminRequest(token, path, options = {}) {
   return request(path, { ...options, token });
 }
 
-export async function adminBlobRequest(token, path) {
+export async function adminBlobRequest(token, path, { method = "GET", body } = {}) {
   if (!API_BASE_URL) {
     throw new ApiError("The Snapora API URL is not configured. Set VITE_API_BASE_URL and restart the frontend.", 0, "API_NOT_CONFIGURED");
+  }
+  const headers = { Authorization: `Bearer ${token}` };
+  let requestBody;
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    requestBody = JSON.stringify(body);
   }
   let response;
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
-      headers: { Authorization: `Bearer ${token}` },
+      method,
+      headers,
+      body: requestBody,
     });
   } catch {
     throw new ApiError("The Snapora API is unavailable. Check the organizer laptop or network connection.", 0, "API_UNAVAILABLE");

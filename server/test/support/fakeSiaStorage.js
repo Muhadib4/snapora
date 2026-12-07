@@ -6,6 +6,7 @@ export class FakeSiaStorage {
   constructor() {
     this.objects = new Map();
     this.deletedObjectIds = [];
+    this.streamedObjectIds = [];
     this.pruneCalls = 0;
     this.failUploads = false;
     this.failDeletes = false;
@@ -21,6 +22,7 @@ export class FakeSiaStorage {
   async streamObject(objectId, range) {
     const bytes = this.objects.get(objectId);
     if (!bytes) throw new Error("Sia object is unavailable.");
+    this.streamedObjectIds.push(objectId);
     const body = range
       ? bytes.subarray(range.start, range.start + range.length)
       : bytes;

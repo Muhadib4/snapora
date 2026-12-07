@@ -1,8 +1,11 @@
-import { NavLink, Outlet } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import Heatwave from "../effects/Heatwave";
+import { ADMIN_PATH } from "../../app/adminRoute";
 import "../../styles/layout.css";
 
 export default function Layout() {
+  const { pathname } = useLocation();
+
   return (
     <div className="site-shell">
       <div className="site-heatwave" aria-hidden="true">
@@ -48,6 +51,9 @@ export default function Layout() {
       </main>
       <footer className="site-footer">
         <p>Local captures stay in this browser. An event copy uploads to the organizer's private gallery when connected.</p>
+        {pathname === "/" && (
+          <Link className="site-footer-access" to={ADMIN_PATH} aria-label="Staff sign in">© Snapora</Link>
+        )}
       </footer>
     </div>
   );
