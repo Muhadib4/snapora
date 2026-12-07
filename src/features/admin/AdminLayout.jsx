@@ -1,4 +1,5 @@
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { ADMIN_PATH, adminPath } from "../../app/adminRoute";
 import { useAdminAuth } from "../../app/providers/AdminAuthProvider";
 import AdminLogin from "./AdminLogin";
 import "../../styles/admin.css";
@@ -21,9 +22,9 @@ export default function AdminLayout() {
   const handleLogout = async () => {
     try {
       await logout();
-      navigate("/admin", { replace: true });
+      navigate(ADMIN_PATH, { replace: true });
     } catch {
-      navigate("/admin", { replace: true });
+      navigate(ADMIN_PATH, { replace: true });
     }
   };
 
@@ -39,7 +40,7 @@ export default function AdminLayout() {
         </div>
         <nav aria-label="Admin navigation">
           {links.map(([section, label]) => (
-            <NavLink key={section} to={`/admin/${section}`}>{label}</NavLink>
+            <NavLink key={section} to={adminPath(section)}>{label}</NavLink>
           ))}
         </nav>
         <button className="admin-logout" type="button" onClick={handleLogout}>Sign out</button>

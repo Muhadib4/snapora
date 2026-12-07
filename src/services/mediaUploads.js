@@ -1,4 +1,4 @@
-import { adminBlobRequest, uploadParticipantMedia } from "./api";
+import { adminBlobRequest, adminRequest, getApiBaseUrl, uploadParticipantMedia } from "./api";
 
 const MIME_EXTENSIONS = {
   "image/jpeg": "jpg",
@@ -56,4 +56,21 @@ export async function uploadPendingCaptures(repository, eventId, { force = false
 export async function loadAdminMediaBlob(token, mediaId, download = false) {
   const suffix = download ? "download" : "content";
   return adminBlobRequest(token, `/api/admin/media/${encodeURIComponent(mediaId)}/${suffix}`);
+}
+
+export async function createAdminMediaArchiveUrl(token, mediaIds) {
+  const result = await adminRequest(token, "/api/admin/media/archive-link", {
+    method: "POST",
+    body: { mediaIds },
+  });
+  return `${getApiBaseUrl()}${result.url}`;
+}
+
+export async function createAdminMediaStreamUrl(token, mediaId, download = false) {
+  const query = download ? "?download=1" : "";
+  const result = await adminRequest(
+    token,
+    `/api/admin/media/${encodeURIComponent(mediaId)}/stream-link${query}`,
+  );
+  return `${getApiBaseUrl()}${result.url}`;
 }

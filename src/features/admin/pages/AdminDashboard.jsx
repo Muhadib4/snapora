@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { adminPath } from "../../../app/adminRoute";
 import { useAdminApi } from "../../../app/providers/AdminAuthProvider";
 import AdminPageHeader from "./AdminPageHeader";
 
@@ -45,7 +46,7 @@ export default function AdminDashboard() {
           <section className="admin-content-panel" aria-labelledby="recent-uploads-heading">
             <div className="panel-toolbar">
               <h2 id="recent-uploads-heading">Recent uploads</h2>
-              <Link className="admin-text-link" to="/admin/gallery">Open gallery</Link>
+              <Link className="admin-text-link" to={adminPath("gallery")}>Open gallery</Link>
             </div>
             {data.recentMedia.length === 0 ? (
               <p className="admin-state">No media has reached the server yet. Upload activity will appear here after the first participant capture.</p>
@@ -62,7 +63,7 @@ export default function AdminDashboard() {
             )}
           </section>
           {events.length === 0 && (
-            <p className="admin-first-action">There are no events yet. <Link to="/admin/events">Create an event</Link> to issue its participant QR code.</p>
+            <p className="admin-first-action">There are no events yet. <Link to={adminPath("events")}>Create an event</Link> to issue its participant QR code.</p>
           )}
         </>
       )}

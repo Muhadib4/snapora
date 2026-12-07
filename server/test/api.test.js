@@ -113,6 +113,12 @@ test("admin sessions protect APIs and logout invalidates the token", async () =>
   const unauthorized = await request("/api/admin/events");
   assert.equal(unauthorized.status, 401);
   assert.deepEqual((await unauthorized.json()).error.code, "AUTH_REQUIRED");
+  const unauthorizedArchive = await request("/api/admin/media/archive-link", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mediaIds: [randomUUID()] }),
+  });
+  assert.equal(unauthorizedArchive.status, 401);
 
   const invalidLogin = await request("/api/admin/login", {
     method: "POST",
@@ -205,6 +211,48 @@ test("event CRUD, public QR destination validation, persisted uploads, gallery a
   assert.equal(invalidRange.status, 416);
   const privateContent = await request(`/api/admin/media/${media.id}/content`);
   assert.equal(privateContent.status, 401);
+
+  const streamLinkResponse = await request(`/api/admin/media/${media.id}/stream-link`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(streamLinkResponse.status, 200);
+  const streamLink = (await streamLinkResponse.json()).url;
+  assert.match(streamLink, /^\/api\/media-stream\/[A-Za-z0-9_-]{40,}$/);
+  const publicStream = await request(streamLink, { headers: { Range: "bytes=0-3" } });
+  assert.equal(publicStream.status, 206);
+  assert.equal(publicStream.headers.get("cross-origin-resource-policy"), "cross-origin");
+  assert.equal(publicStream.headers.get("content-range"), `bytes 0-3/${PNG_BYTES.length}`);
+  assert.deepEqual(Buffer.from(await publicStream.arrayBuffer()), PNG_BYTES.subarray(0, 4));
+
+  const downloadLinkResponse = await request(`/api/admin/media/${media.id}/stream-link?download=1`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const downloadLink = (await downloadLinkResponse.json()).url;
+  const streamedDownload = await request(downloadLink);
+  assert.equal(streamedDownload.headers.get("content-disposition").startsWith("attachment;"), true);
+
+  const archiveLinkResponse = await request("/api/admin/media/archive-link", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ mediaIds: [media.id] }),
+  });
+  assert.equal(archiveLinkResponse.status, 200);
+  const archiveLink = (await archiveLinkResponse.json()).url;
+  const archiveResponse = await request(archiveLink);
+  assert.equal(archiveResponse.status, 200);
+  assert.equal(archiveResponse.headers.get("cross-origin-resource-policy"), "cross-origin");
+  assert.match(archiveResponse.headers.get("content-type"), /application\/zip/);
+  assert.match(archiveResponse.headers.get("content-disposition"), /\.zip/);
+  const archiveBytes = Buffer.from(await archiveResponse.arrayBuffer());
+  assert.equal(archiveBytes.readUInt32LE(0), 0x04034b50);
+  assert.ok(archiveBytes.includes(Buffer.from(`snapora-photo-${media.id}.png`)));
+  assert.deepEqual(mediaStorage.streamedObjectIds.slice(-1), [objectId]);
+  const duplicateArchiveIds = await request("/api/admin/media/archive-link", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ mediaIds: [media.id, media.id] }),
+  });
+  assert.equal(duplicateArchiveIds.status, 400);
 
   const participants = await request("/api/admin/participants", {
     headers: { Authorization: `Bearer ${token}` },

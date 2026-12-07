@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useCamera } from "../../hooks/useCamera";
+import MasonryGrid from "../../components/ui/MasonryGrid";
 import { validateParticipantEvent } from "../../services/api";
 import { cropPhotoToRatio } from "../../services/captureImage";
 import { createMediaRepository } from "../../services/mediaDb";
@@ -12,6 +13,7 @@ const RATIOS = [
   { id: "3:4", label: "3:4", value: "3 / 4" },
   { id: "1:1", label: "1:1", value: "1 / 1" },
 ];
+const MEDIA_PAGE_SIZE = 8;
 
 function isValidMediaFile(file, kind) {
   if (!file) return false;
@@ -46,6 +48,10 @@ export default function CameraPage() {
   const [eventState, setEventState] = useState(eventId ? "checking" : "missing");
   const [eventError, setEventError] = useState("");
   const [media, setMedia] = useState([]);
+  const [captureCounts, setCaptureCounts] = useState({ photo: 0, video: 0 });
+  const [hasMoreMedia, setHasMoreMedia] = useState(false);
+  const [loadingMoreMedia, setLoadingMoreMedia] = useState(false);
+  const [galleryError, setGalleryError] = useState("");
   const [activeKind, setActiveKind] = useState("photo");
   const [galleryKind, setGalleryKind] = useState("photo");
   const [ratio, setRatio] = useState("9:16");
@@ -63,17 +69,30 @@ export default function CameraPage() {
   const pickerActiveRef = useRef(false);
   const pickerRecoveryRef = useRef(0);
   const uploadBusyRef = useRef(false);
+  const mediaBusyRef = useRef(false);
+  const loadedMediaCountRef = useRef(MEDIA_PAGE_SIZE);
+  const mediaRequestRef = useRef(0);
+  const gallerySentinelRef = useRef(null);
   const cameraStartRef = useRef(camera.start);
   const cameraStopRef = useRef(camera.stop);
   cameraStartRef.current = camera.start;
   cameraStopRef.current = camera.stop;
 
-  const count = (kind) => media.filter((item) => item.kind === kind).length;
+  const count = (kind) => captureCounts[kind];
 
   const loadMedia = useCallback(async (repo = repository, currentEventId = eventId) => {
     if (!repo) return;
-    const items = await repo.load(currentEventId || undefined);
-    setMedia(items);
+    const requestId = ++mediaRequestRef.current;
+    const [page, photoCount, videoCount] = await Promise.all([
+      repo.loadPage(currentEventId || undefined, 0, Math.max(MEDIA_PAGE_SIZE, loadedMediaCountRef.current)),
+      repo.count("photo", currentEventId || undefined),
+      repo.count("video", currentEventId || undefined),
+    ]);
+    if (requestId !== mediaRequestRef.current) return;
+    loadedMediaCountRef.current = page.items.length;
+    setMedia(page.items);
+    setHasMoreMedia(page.hasMore);
+    setCaptureCounts({ photo: photoCount, video: videoCount });
   }, [repository, eventId]);
 
   useEffect(() => {
@@ -82,14 +101,22 @@ export default function CameraPage() {
       .then(async (repo) => {
         if (!alive) return;
         setRepository(repo);
-        const items = await repo.load(eventId || undefined);
+        const [page, photoCount, videoCount] = await Promise.all([
+          repo.loadPage(eventId || undefined, 0, MEDIA_PAGE_SIZE),
+          repo.count("photo", eventId || undefined),
+          repo.count("video", eventId || undefined),
+        ]);
         if (!alive) return;
-        setMedia(items);
+        loadedMediaCountRef.current = page.items.length;
+        setMedia(page.items);
+        setHasMoreMedia(page.hasMore);
+        setCaptureCounts({ photo: photoCount, video: videoCount });
         setStatus("Captures are saved on this device. Uploads retry when the connection returns.");
       })
       .catch((storageError) => {
         setStatus("Local storage is unavailable.");
         setError(storageError?.message || "Local storage could not be opened.");
+        setGalleryError("Saved captures could not be loaded from this device.");
       });
     return () => {
       alive = false;
@@ -150,6 +177,44 @@ export default function CameraPage() {
       setUploading(false);
     }
   }, [repository, eventId, loadMedia]);
+
+  const loadMoreMedia = useCallback(async () => {
+    if (!repository || !hasMoreMedia || mediaBusyRef.current) return;
+    mediaBusyRef.current = true;
+    const requestId = mediaRequestRef.current;
+    setLoadingMoreMedia(true);
+    setGalleryError("");
+    try {
+      const page = await repository.loadPage(
+        eventId || undefined,
+        loadedMediaCountRef.current,
+        MEDIA_PAGE_SIZE,
+      );
+      if (requestId !== mediaRequestRef.current) return;
+      setMedia((current) => {
+        const existingIds = new Set(current.map((item) => item.id));
+        const next = [...current, ...page.items.filter((item) => !existingIds.has(item.id))];
+        loadedMediaCountRef.current = next.length;
+        return next;
+      });
+      setHasMoreMedia(page.hasMore);
+    } catch (loadError) {
+      setGalleryError(loadError.message || "More saved captures could not be loaded.");
+    } finally {
+      mediaBusyRef.current = false;
+      setLoadingMoreMedia(false);
+    }
+  }, [repository, eventId, hasMoreMedia]);
+
+  useEffect(() => {
+    if (!hasMoreMedia || loadingMoreMedia || galleryError || !gallerySentinelRef.current) return undefined;
+    if (!("IntersectionObserver" in window)) return undefined;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) loadMoreMedia();
+    }, { rootMargin: "260px" });
+    observer.observe(gallerySentinelRef.current);
+    return () => observer.disconnect();
+  }, [hasMoreMedia, loadingMoreMedia, galleryError, loadMoreMedia]);
 
   const retryPendingUploads = async () => {
     if (uploadBusyRef.current) {
@@ -466,18 +531,20 @@ export default function CameraPage() {
         </div>
         {galleryEntries.length === 0 ? (
           <div className="empty-gallery">
-            <p>{galleryKind === "photo" ? "No photos captured yet." : "No videos captured yet."}</p>
+            <p>{galleryError || (hasMoreMedia
+              ? "Loading captures from this session..."
+              : galleryKind === "photo" ? "No photos captured yet." : "No videos captured yet.")}</p>
           </div>
         ) : (
-          <div className="gallery-grid">
+          <MasonryGrid className="participant-media-grid">
             {galleryEntries.map((item) => {
               const url = objectUrls[item.id];
               return (
-                <article className="media-card" key={item.id}>
+                <article className="media-card" data-media-id={item.id} key={item.id}>
                   {item.kind === "photo" ? (
-                    <img src={url} alt="Photo captured in this Snapora session" width="720" height="960" style={{ aspectRatio: (item.ratio || "9:16").replace(":", " / ") }} />
+                    <img src={url} alt="Photo captured in this Snapora session" width="720" height="1280" loading="lazy" decoding="async" style={{ aspectRatio: (item.ratio || "9:16").replace(":", " / ") }} />
                   ) : (
-                    <video src={url} controls muted playsInline width="720" height="960" aria-label="Captured video" />
+                    <video src={url} controls muted playsInline preload="none" width="720" height="960" aria-label="Captured video" />
                   )}
                   <div className="media-card-meta">
                     <label>
@@ -494,7 +561,15 @@ export default function CameraPage() {
                 </article>
               );
             })}
-          </div>
+          </MasonryGrid>
+        )}
+        {hasMoreMedia && <div ref={gallerySentinelRef} className="gallery-sentinel" aria-hidden="true" />}
+        {loadingMoreMedia && <p className="gallery-loading" role="status">Loading more captures...</p>}
+        {galleryError && galleryEntries.length > 0 && <p className="camera-error" role="alert">{galleryError}</p>}
+        {hasMoreMedia && (
+          <button className="button button-secondary gallery-load-more" type="button" disabled={loadingMoreMedia} onClick={loadMoreMedia}>
+            {galleryError ? "Retry loading captures" : "Load more captures"}
+          </button>
         )}
       </section>
     </section>

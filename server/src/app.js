@@ -1,5 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
+import { ZipArchive } from "archiver";
 import cors from "cors";
 import express from "express";
 import { rateLimit } from "express-rate-limit";
@@ -11,6 +12,7 @@ import { EventMediaStore } from "./store.js";
 
 const EVENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const PARTICIPANT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const MAX_ARCHIVE_ITEMS = 500;
 
 class ApiError extends Error {
   constructor(status, code, message) {
@@ -68,6 +70,7 @@ export async function createApp({ config, storageDir = config.storageDir, mediaS
   await store.initialize();
   const sessions = new AdminSessions(config);
   const app = express();
+  const mediaCapabilities = new Map();
   app.disable("x-powered-by");
   app.set("trust proxy", config.trustProxy);
   app.use(helmet());
@@ -126,6 +129,7 @@ export async function createApp({ config, storageDir = config.storageDir, mediaS
       const { stream, size: storedSize } = await mediaStorage.streamObject(item.objectId, range);
       if (storedSize !== size) throw new Error("Sia object size does not match the stored media metadata.");
       res.status(range ? 206 : 200);
+      res.set("Cross-Origin-Resource-Policy", "cross-origin");
       res.set("Content-Type", item.mimeType);
       res.set("Accept-Ranges", "bytes");
       res.set("Cache-Control", "private, no-store");
@@ -141,6 +145,45 @@ export async function createApp({ config, storageDir = config.storageDir, mediaS
     } catch (error) {
       next(error);
     }
+  };
+
+  const issueMediaCapability = (capability) => {
+    const now = Date.now();
+    for (const [token, entry] of mediaCapabilities) {
+      if (entry.expiresAt <= now) mediaCapabilities.delete(token);
+    }
+    while (mediaCapabilities.size >= 1000) {
+      mediaCapabilities.delete(mediaCapabilities.keys().next().value);
+    }
+    const token = randomBytes(32).toString("base64url");
+    mediaCapabilities.set(token, { ...capability, expiresAt: now + 2 * 60_000 });
+    return `/api/media-stream/${token}`;
+  };
+
+  const streamArchive = (items, res, next) => {
+    const archive = new ZipArchive({ zlib: { level: 0 } });
+    let failed = false;
+    const failArchive = (error) => {
+      if (failed) return;
+      failed = true;
+      archive.abort();
+      archive.unpipe(res);
+      if (res.headersSent) res.destroy();
+      else next(error);
+    };
+    archive.on("error", failArchive);
+    res.set("Cross-Origin-Resource-Policy", "cross-origin");
+    res.attachment(`snapora-gallery-${new Date().toISOString().slice(0, 10)}.zip`);
+    archive.pipe(res);
+    (async () => {
+      for (const item of items) {
+        const { stream, size } = await mediaStorage.streamObject(item.objectId);
+        if (size !== Number(item.size)) throw new Error("Sia object size does not match the stored media metadata.");
+        const filename = `snapora-${item.kind}-${item.id}.${extensionForMime(item.mimeType) || "bin"}`;
+        archive.append(Readable.fromWeb(stream), { name: filename });
+      }
+      await archive.finalize();
+    })().catch(failArchive);
   };
 
   app.get("/api/health", (req, res) => res.json({ status: "ok" }));
@@ -243,6 +286,38 @@ export async function createApp({ config, storageDir = config.storageDir, mediaS
     });
   });
 
+  app.get("/api/admin/media/:mediaId/stream-link", (req, res, next) => {
+    if (!EVENT_ID.test(req.params.mediaId)) return next(new ApiError(400, "INVALID_MEDIA_ID", "The media ID is invalid."));
+    if (req.query.download !== undefined && !["0", "1"].includes(req.query.download)) {
+      return next(new ApiError(400, "INVALID_DOWNLOAD_MODE", "The media download option is invalid."));
+    }
+    if (!store.getMedia(req.params.mediaId)) return next(new ApiError(404, "MEDIA_NOT_FOUND", "This media item does not exist."));
+    const url = issueMediaCapability({
+      type: "media",
+      mediaId: req.params.mediaId,
+      attachment: req.query.download === "1",
+    });
+    res.set("Cache-Control", "private, no-store");
+    return res.json({ url });
+  });
+
+  app.post("/api/admin/media/archive-link", (req, res, next) => {
+    const mediaIds = req.body?.mediaIds;
+    if (!Array.isArray(mediaIds) || mediaIds.length < 1 || mediaIds.length > MAX_ARCHIVE_ITEMS
+      || mediaIds.some((id) => typeof id !== "string" || !EVENT_ID.test(id))
+      || new Set(mediaIds).size !== mediaIds.length) {
+      return next(new ApiError(400, "INVALID_MEDIA_SELECTION", `Select between 1 and ${MAX_ARCHIVE_ITEMS} unique media items.`));
+    }
+
+    const items = mediaIds.map((id) => store.getMedia(id));
+    if (items.some((item) => !item)) {
+      return next(new ApiError(404, "MEDIA_NOT_FOUND", "One or more selected media items no longer exist."));
+    }
+    const url = issueMediaCapability({ type: "archive", mediaIds });
+    res.set("Cache-Control", "private, no-store");
+    return res.json({ url });
+  });
+
   app.get("/api/admin/media/:mediaId/content", (req, res, next) => {
     if (!EVENT_ID.test(req.params.mediaId)) return next(new ApiError(400, "INVALID_MEDIA_ID", "The media ID is invalid."));
     const item = store.getMedia(req.params.mediaId);
@@ -255,6 +330,24 @@ export async function createApp({ config, storageDir = config.storageDir, mediaS
     const item = store.getMedia(req.params.mediaId);
     if (!item) return next(new ApiError(404, "MEDIA_NOT_FOUND", "This media item does not exist."));
     return streamMedia(req, res, next, item, true);
+  });
+
+  app.get("/api/media-stream/:token", (req, res, next) => {
+    const capability = mediaCapabilities.get(req.params.token);
+    if (!capability || capability.expiresAt <= Date.now()) {
+      mediaCapabilities.delete(req.params.token);
+      return next(new ApiError(404, "MEDIA_LINK_EXPIRED", "This private media link is no longer available."));
+    }
+    if (capability.type === "media") {
+      const item = store.getMedia(capability.mediaId);
+      if (!item) return next(new ApiError(404, "MEDIA_NOT_FOUND", "This media item no longer exists."));
+      return streamMedia(req, res, next, item, capability.attachment);
+    }
+    const items = capability.mediaIds.map((id) => store.getMedia(id));
+    if (items.some((item) => !item)) {
+      return next(new ApiError(404, "MEDIA_NOT_FOUND", "One or more selected media items no longer exist."));
+    }
+    return streamArchive(items, res, next);
   });
 
   app.delete("/api/admin/media/:mediaId", async (req, res, next) => {
