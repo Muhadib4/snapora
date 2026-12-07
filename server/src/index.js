@@ -12,7 +12,7 @@ try {
   const config = loadConfig();
   const mediaStorage = await connectSiaStorage(config);
   const { app } = await createApp({ config, mediaStorage });
-  app.listen(config.port, "127.0.0.1", () => {
+  app.listen(config.port, "0.0.0.0", () => {
     console.log(`Snapora API listening on port ${config.port}.`);
     console.log(`Allowed frontend origins: ${[...config.allowedOrigins].join(", ")}`);
     console.log(`Metadata and upload staging: ${config.storageDir}`);
