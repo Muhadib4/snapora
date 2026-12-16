@@ -10,6 +10,7 @@ export class FakeSiaStorage {
     this.pruneCalls = 0;
     this.failUploads = false;
     this.failDeletes = false;
+    this.failDeleteIds = new Set();
   }
 
   async uploadFile(filePath) {
@@ -30,11 +31,29 @@ export class FakeSiaStorage {
   }
 
   async deleteObjects(objectIds) {
-    if (this.failDeletes) throw new Error("Sia delete failed.");
-    for (const objectId of objectIds) {
+    const targets = objectIds.filter((objectId) => typeof objectId === "string" && objectId.length > 0);
+    if (targets.length === 0) return;
+    if (this.failDeletes) {
+      const error = new Error("Sia delete failed.");
+      error.deletedObjectIds = [];
+      throw error;
+    }
+    const deletedObjectIds = [];
+    const errors = [];
+    for (const objectId of targets) {
+      if (this.failDeleteIds.has(objectId)) {
+        errors.push(new Error(`Sia delete failed for ${objectId}.`));
+        continue;
+      }
       this.deletedObjectIds.push(objectId);
       this.objects.delete(objectId);
+      deletedObjectIds.push(objectId);
     }
-    if (objectIds.length) this.pruneCalls += 1;
+    this.pruneCalls += 1;
+    if (errors.length) {
+      const aggregate = new AggregateError(errors, "Sia delete partially failed.");
+      aggregate.deletedObjectIds = deletedObjectIds;
+      throw aggregate;
+    }
   }
 }

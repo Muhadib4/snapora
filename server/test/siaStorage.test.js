@@ -82,6 +82,33 @@ test("Sia deletion reports both object removal and slab pruning failures", async
   await assert.rejects(storage.deleteObjects(["object-id"]), (error) => {
     assert.ok(error instanceof AggregateError);
     assert.equal(error.errors.length, 2);
+    assert.deepEqual(error.deletedObjectIds, []);
     return true;
   });
+});
+
+test("Sia deletion skips null object IDs and records partially deleted IDs on error", async () => {
+  const calls = [];
+  const sdk = {
+    deleteObject: async (id) => {
+      calls.push(["deleteObject", id]);
+      if (id === "second-id") throw new Error("second delete failed");
+    },
+    pruneSlabs: async () => calls.push(["pruneSlabs"]),
+  };
+  const storage = new SiaMediaStorage(sdk, () => ({}));
+
+  await storage.deleteObjects([null, "", undefined]);
+  assert.deepEqual(calls, []);
+
+  await assert.rejects(storage.deleteObjects([null, "first-id", "second-id"]), (error) => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.deletedObjectIds, ["first-id"]);
+    return true;
+  });
+  assert.deepEqual(calls, [
+    ["deleteObject", "first-id"],
+    ["deleteObject", "second-id"],
+    ["pruneSlabs"],
+  ]);
 });

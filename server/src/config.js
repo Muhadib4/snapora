@@ -44,6 +44,7 @@ export function loadConfig(env = process.env) {
 
   return {
     port: Number(env.PORT || 3001),
+    databaseUrl: env.DATABASE_URL?.trim() || "",
     username,
     password,
     allowedOrigins: new Set(origins),

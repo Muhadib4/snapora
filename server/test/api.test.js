@@ -6,8 +6,9 @@ import { afterEach, beforeEach, test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { loadConfig } from "../src/config.js";
 import { createApp } from "../src/app.js";
-import { EventMediaStore } from "../src/store.js";
+import { EventMediaStore, isoDate } from "../src/store.js";
 import { FakeSiaStorage } from "./support/fakeSiaStorage.js";
+import { FakePostgresPool } from "./support/fakePostgresPool.js";
 
 const FRONTEND_ORIGIN = "https://snapora.example";
 const ADMIN = { username: "test-admin", password: "a-secure-test-password" };
@@ -19,6 +20,8 @@ let server;
 let baseUrl;
 let token;
 let mediaStorage;
+let databasePool;
+let appStore;
 
 async function startServer(directory = storageDir, storage = mediaStorage) {
   const config = loadConfig({
@@ -27,11 +30,16 @@ async function startServer(directory = storageDir, storage = mediaStorage) {
     FRONTEND_ORIGINS: FRONTEND_ORIGIN,
     PORT: "0",
   });
-  const { app } = await createApp({ config, storageDir: directory, mediaStorage: storage });
+  const { app, store } = await createApp({
+    config,
+    storageDir: directory,
+    mediaStorage: storage,
+    databasePool,
+  });
   const currentServer = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => currentServer.once("listening", resolve));
   const address = currentServer.address();
-  return { server: currentServer, baseUrl: `http://127.0.0.1:${address.port}` };
+  return { server: currentServer, baseUrl: `http://127.0.0.1:${address.port}`, store };
 }
 
 async function request(pathname, { method = "GET", headers = {}, body } = {}) {
@@ -97,7 +105,8 @@ async function uploadVideo(eventId, participantId, captureId = randomUUID()) {
 beforeEach(async () => {
   storageDir = await mkdtemp(path.join(os.tmpdir(), "snapora-api-"));
   mediaStorage = new FakeSiaStorage();
-  ({ server, baseUrl } = await startServer());
+  databasePool = new FakePostgresPool();
+  ({ server, baseUrl, store: appStore } = await startServer());
   token = null;
 });
 
@@ -278,8 +287,7 @@ test("event CRUD, public QR destination validation, persisted uploads, gallery a
   const persistedGalleryBody = await persistedGallery.json();
   assert.equal(persistedGalleryBody.media.length, 1);
   assert.equal("objectId" in persistedGalleryBody.media[0], false);
-  const metadata = JSON.parse(await readFile(path.join(storageDir, "media.json"), "utf8"));
-  assert.equal(metadata[0].objectId, objectId);
+  assert.equal(databasePool.tables.media[0].object_id, objectId);
 
   const closed = await request(`/api/admin/events/${event.id}/status`, {
     method: "PATCH",
@@ -360,6 +368,14 @@ test("video uploads retain their MIME extension and enforce the three-video sess
 });
 
 test("login attempts are rate limited and production requests require HTTPS", async () => {
+  for (let index = 0; index < 6; index += 1) {
+    const response = await request("/api/admin/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(ADMIN),
+    });
+    assert.equal(response.status, 200);
+  }
   for (let index = 0; index < 5; index += 1) {
     const response = await request("/api/admin/login", {
       method: "POST",
@@ -384,7 +400,7 @@ test("login attempts are rate limited and production requests require HTTPS", as
     TRUST_PROXY: "1",
     REQUIRE_HTTPS: "true",
   });
-  const { app } = await createApp({ config, storageDir, mediaStorage });
+  const { app } = await createApp({ config, storageDir, mediaStorage, databasePool });
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
   baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -399,6 +415,142 @@ test("server configuration rejects unsafe credentials and malformed origins", ()
     ADMIN_PASSWORD: "a-long-test-password",
     FRONTEND_ORIGINS: "https://snapora.example/path",
   }), /origins without paths/);
+  assert.equal(loadConfig({
+    ADMIN_USERNAME: ADMIN.username,
+    ADMIN_PASSWORD: ADMIN.password,
+    DATABASE_URL: "postgresql://user:password@localhost/snapora",
+  }).databaseUrl, "postgresql://user:password@localhost/snapora");
+});
+
+test("legacy JSON metadata migrates once into PostgreSQL and source files remain unchanged", async () => {
+  const migrationPool = new FakePostgresPool();
+  const event = {
+    id: randomUUID(),
+    name: "Imported event",
+    date: "2027-05-14",
+    status: "open",
+    photoLimit: 10,
+    videoLimit: 3,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  const eventsJson = `${JSON.stringify([event], null, 2)}\n`;
+  const mediaJson = "[]\n";
+  await writeFile(path.join(storageDir, "events.json"), eventsJson);
+  await writeFile(path.join(storageDir, "media.json"), mediaJson);
+
+  const store = new EventMediaStore(storageDir, mediaStorage, migrationPool);
+  await store.initialize();
+  assert.deepEqual(store.listEvents(), [event]);
+  assert.deepEqual(migrationPool.tables.events.map((row) => row.id), [event.id]);
+  assert.equal(await readFile(path.join(storageDir, "events.json"), "utf8"), eventsJson);
+  assert.equal(await readFile(path.join(storageDir, "media.json"), "utf8"), mediaJson);
+
+  const restartedStore = new EventMediaStore(storageDir, mediaStorage, migrationPool);
+  await restartedStore.initialize();
+  assert.equal(migrationPool.tables.events.length, 1);
+  assert.deepEqual(restartedStore.listEvents(), [event]);
+
+  await migrationPool.query("DELETE FROM events WHERE id = $1", [event.id]);
+  const emptiedDatabaseStore = new EventMediaStore(storageDir, mediaStorage, migrationPool);
+  await emptiedDatabaseStore.initialize();
+  assert.deepEqual(emptiedDatabaseStore.listEvents(), []);
+});
+
+test("legacy JSON import is skipped when only the PostgreSQL media table already has data", async () => {
+  const mediaOnlyPool = new FakePostgresPool();
+  await mediaOnlyPool.query(`
+    INSERT INTO media (id, client_media_id, event_id, participant_id, kind, mime_type,
+      object_id, size, created_at, filename)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL)
+  `, [
+    randomUUID(),
+    null,
+    randomUUID(),
+    randomUUID(),
+    "photo",
+    "image/png",
+    "sia-retained-object",
+    PNG_BYTES.length,
+    new Date().toISOString(),
+  ]);
+  const legacyEvent = {
+    id: randomUUID(),
+    name: "Do not import",
+    date: "2027-05-14",
+    status: "closed",
+    photoLimit: 10,
+    videoLimit: 3,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  await writeFile(path.join(storageDir, "events.json"), `${JSON.stringify([legacyEvent])}\n`);
+
+  const store = new EventMediaStore(storageDir, mediaStorage, mediaOnlyPool);
+  await store.initialize();
+  assert.deepEqual(store.listEvents(), []);
+  assert.equal(mediaOnlyPool.tables.media.length, 1);
+  assert.equal(mediaOnlyPool.tables.migrations.length, 1);
+});
+
+test("legacy JSON import is skipped when either PostgreSQL metadata table already has data", async () => {
+  const migrationPool = new FakePostgresPool();
+  const existingStore = new EventMediaStore(storageDir, mediaStorage, migrationPool);
+  await existingStore.initialize();
+  const savedEvent = await existingStore.createEvent({ name: "Database event", date: "2027-05-14" });
+  const legacyEvent = {
+    id: randomUUID(),
+    name: "Legacy event",
+    date: "2027-05-15",
+    status: "closed",
+    photoLimit: 10,
+    videoLimit: 3,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  const eventsJson = `${JSON.stringify([legacyEvent])}\n`;
+  await writeFile(path.join(storageDir, "events.json"), eventsJson);
+
+  const restartedStore = new EventMediaStore(storageDir, mediaStorage, migrationPool);
+  await restartedStore.initialize();
+  assert.deepEqual(restartedStore.listEvents().map((event) => event.id), [savedEvent.id]);
+  assert.equal(await readFile(path.join(storageDir, "events.json"), "utf8"), eventsJson);
+});
+
+test("legacy JSON import rolls back both tables when a metadata insert fails", async () => {
+  const migrationPool = new FakePostgresPool();
+  const event = {
+    id: randomUUID(),
+    name: "Transactional import",
+    date: "2027-05-14",
+    status: "closed",
+    photoLimit: 10,
+    videoLimit: 3,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  const media = {
+    id: randomUUID(),
+    clientMediaId: randomUUID(),
+    eventId: event.id,
+    participantId: randomUUID(),
+    kind: "photo",
+    mimeType: "image/png",
+    objectId: "sia-test-object",
+    size: PNG_BYTES.length,
+    createdAt: new Date().toISOString(),
+  };
+  await writeFile(path.join(storageDir, "events.json"), `${JSON.stringify([event])}\n`);
+  const mediaJson = `${JSON.stringify([media])}\n`;
+  await writeFile(path.join(storageDir, "media.json"), mediaJson);
+  migrationPool.failNextMatching = "insert into media";
+
+  const store = new EventMediaStore(storageDir, mediaStorage, migrationPool);
+  await assert.rejects(store.initialize(), /Simulated PostgreSQL query failure/);
+  assert.deepEqual(migrationPool.tables.events, []);
+  assert.deepEqual(migrationPool.tables.media, []);
+  assert.deepEqual(migrationPool.tables.migrations, []);
+  assert.equal(await readFile(path.join(storageDir, "media.json"), "utf8"), mediaJson);
 });
 
 test("failed Sia uploads leave neither media metadata nor staged files", async () => {
@@ -426,7 +578,7 @@ test("metadata persistence failure removes the pinned Sia object instead of repo
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ status: "open" }),
   });
-  await mkdir(path.join(storageDir, "media.json"));
+  databasePool.failNextMatching = "insert into media";
 
   const response = await uploadPhoto(event.id, randomUUID());
   assert.equal(response.status, 500);
@@ -458,8 +610,121 @@ test("Sia deletion failures retain the media metadata for another retry", async 
   assert.equal(mediaStorage.objects.has(objectId), true);
   const gallery = await request("/api/admin/media", { headers: { Authorization: `Bearer ${token}` } });
   assert.equal((await gallery.json()).media.length, 1);
-  const metadata = JSON.parse(await readFile(path.join(storageDir, "media.json"), "utf8"));
-  assert.equal(metadata[0].objectId, objectId);
+  assert.equal(databasePool.tables.media[0].object_id, objectId);
+});
+
+test("database deletion failures retain both media metadata and the Sia object", async () => {
+  await login();
+  const event = await createEvent("Database delete failure");
+  await request(`/api/admin/events/${event.id}/status`, {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "open" }),
+  });
+  const uploadResponse = await uploadPhoto(event.id, randomUUID());
+  const media = (await uploadResponse.json()).media;
+  const objectId = [...mediaStorage.objects.keys()][0];
+  databasePool.failNextMatching = "delete from media where id";
+
+  const response = await request(`/api/admin/media/${media.id}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(response.status, 500);
+  assert.equal(databasePool.tables.media.length, 1);
+  assert.equal(databasePool.tables.media[0].object_id, objectId);
+  assert.equal(mediaStorage.objects.has(objectId), true);
+  assert.deepEqual(mediaStorage.deletedObjectIds, []);
+  const gallery = await request("/api/admin/media", { headers: { Authorization: `Bearer ${token}` } });
+  assert.equal((await gallery.json()).media.length, 1);
+});
+
+test("event metadata deletion rolls back without removing Sia objects when PostgreSQL fails", async () => {
+  await login();
+  const event = await createEvent("Event database delete failure");
+  await request(`/api/admin/events/${event.id}/status`, {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "open" }),
+  });
+  assert.equal((await uploadPhoto(event.id, randomUUID())).status, 201);
+  const objectId = [...mediaStorage.objects.keys()][0];
+  databasePool.failNextMatching = "delete from events where id";
+
+  const response = await request(`/api/admin/events/${event.id}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(response.status, 500);
+  assert.equal(databasePool.tables.events.length, 1);
+  assert.equal(databasePool.tables.media.length, 1);
+  assert.equal(mediaStorage.objects.has(objectId), true);
+  assert.deepEqual(mediaStorage.deletedObjectIds, []);
+  const publicEvent = await request(`/api/public/events/${event.id}`);
+  assert.equal((await publicEvent.json()).event.id, event.id);
+});
+
+test("partial Sia deletion removes only deleted media metadata, filters null objectIds, and keeps remaining records for retry", async () => {
+  await login();
+  const event = await createEvent("Partial Sia failure");
+  await request(`/api/admin/events/${event.id}/status`, {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "open" }),
+  });
+  const participantId = randomUUID();
+  const firstUpload = await uploadPhoto(event.id, participantId);
+  const secondUpload = await uploadPhoto(event.id, participantId);
+  assert.equal(firstUpload.status, 201);
+  assert.equal(secondUpload.status, 201);
+  const firstMedia = (await firstUpload.json()).media;
+  const secondMedia = (await secondUpload.json()).media;
+  const firstObjectId = databasePool.tables.media.find((row) => row.id === firstMedia.id).object_id;
+  const secondObjectId = databasePool.tables.media.find((row) => row.id === secondMedia.id).object_id;
+
+  // Also ensure a legacy/incomplete null objectId row does not break deletion.
+  const nullObjectMediaId = randomUUID();
+  const nullObjectCreatedAt = new Date().toISOString();
+  await databasePool.query(`
+    INSERT INTO media (id, client_media_id, event_id, participant_id, kind, mime_type,
+      object_id, size, created_at, filename)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+  `, [nullObjectMediaId, null, event.id, participantId, "photo", "image/png", null, PNG_BYTES.length, nullObjectCreatedAt, null]);
+  appStore.media = [...appStore.media, {
+    id: nullObjectMediaId,
+    clientMediaId: null,
+    eventId: event.id,
+    participantId,
+    kind: "photo",
+    mimeType: "image/png",
+    objectId: null,
+    size: PNG_BYTES.length,
+    createdAt: nullObjectCreatedAt,
+  }];
+
+  mediaStorage.failDeleteIds.add(secondObjectId);
+  const partialResponse = await request(`/api/admin/events/${event.id}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(partialResponse.status, 500);
+  assert.equal(mediaStorage.objects.has(firstObjectId), false);
+  assert.equal(mediaStorage.objects.has(secondObjectId), true);
+  assert.equal(databasePool.tables.events.length, 1);
+  assert.deepEqual(
+    databasePool.tables.media.map((row) => row.id).sort(),
+    [nullObjectMediaId, secondMedia.id].sort(),
+  );
+
+  mediaStorage.failDeleteIds.clear();
+  const retryResponse = await request(`/api/admin/events/${event.id}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(retryResponse.status, 204);
+  assert.equal(mediaStorage.objects.size, 0);
+  assert.equal(databasePool.tables.events.length, 0);
+  assert.equal(databasePool.tables.media.length, 0);
 });
 
 test("deleting an event deletes all Sia objects and prunes their unused slabs", async () => {
@@ -494,10 +759,11 @@ test("deleting an event deletes all Sia objects and prunes their unused slabs", 
   assert.equal(mediaStorage.objects.size, 0);
   assert.deepEqual(mediaStorage.deletedObjectIds, objectIds);
   assert.equal(mediaStorage.pruneCalls, 1);
-  assert.equal(JSON.parse(await readFile(path.join(storageDir, "media.json"), "utf8")).length, 0);
+  assert.equal(databasePool.tables.media.length, 0);
 });
 
 test("legacy local media is pinned to Sia before its filesystem copy is removed", async () => {
+  const migrationPool = new FakePostgresPool();
   const mediaId = randomUUID();
   const eventId = randomUUID();
   const participantId = randomUUID();
@@ -506,7 +772,7 @@ test("legacy local media is pinned to Sia before its filesystem copy is removed"
   await mkdir(path.dirname(filePath), { recursive: true });
   await writeFile(filePath, PNG_BYTES);
   await writeFile(path.join(storageDir, "events.json"), "[]\n");
-  await writeFile(path.join(storageDir, "media.json"), `${JSON.stringify([{
+  const legacyJson = `${JSON.stringify([{
     id: mediaId,
     clientMediaId: randomUUID(),
     eventId,
@@ -516,21 +782,24 @@ test("legacy local media is pinned to Sia before its filesystem copy is removed"
     filename,
     size: PNG_BYTES.length,
     createdAt: new Date().toISOString(),
-  }])}\n`);
+  }])}\n`;
+  await writeFile(path.join(storageDir, "media.json"), legacyJson);
 
-  const store = new EventMediaStore(storageDir, mediaStorage);
+  const store = new EventMediaStore(storageDir, mediaStorage, migrationPool);
   await store.initialize();
   const migrated = store.getMedia(mediaId);
   assert.match(migrated.objectId, /^sia-/);
   assert.equal("filename" in migrated, false);
   assert.deepEqual(mediaStorage.objects.get(migrated.objectId), PNG_BYTES);
   await assert.rejects(access(filePath), { code: "ENOENT" });
-  const metadata = JSON.parse(await readFile(path.join(storageDir, "media.json"), "utf8"));
-  assert.equal(metadata[0].objectId, migrated.objectId);
-  assert.equal("filename" in metadata[0], false);
+  const migratedRow = migrationPool.tables.media.find((item) => item.id === mediaId);
+  assert.equal(migratedRow.object_id, migrated.objectId);
+  assert.equal(migratedRow.filename, null);
+  assert.equal(await readFile(path.join(storageDir, "media.json"), "utf8"), legacyJson);
 });
 
 test("failed legacy migration preserves the original file and metadata", async () => {
+  const migrationPool = new FakePostgresPool();
   const filename = "legacy-photo.png";
   const filePath = path.join(storageDir, "photos", filename);
   await mkdir(path.dirname(filePath), { recursive: true });
@@ -548,8 +817,62 @@ test("failed legacy migration preserves the original file and metadata", async (
   await writeFile(path.join(storageDir, "media.json"), `${JSON.stringify([legacyRecord])}\n`);
   mediaStorage.failUploads = true;
 
-  const store = new EventMediaStore(storageDir, mediaStorage);
+  const store = new EventMediaStore(storageDir, mediaStorage, migrationPool);
   await assert.rejects(store.initialize(), /Sia upload failed/);
   assert.deepEqual(JSON.parse(await readFile(path.join(storageDir, "media.json"), "utf8")), [legacyRecord]);
   assert.deepEqual(await readFile(filePath), PNG_BYTES);
+});
+
+test("PostgreSQL DATE values preserve calendar date across local Date objects and timezone offsets", async () => {
+  class LocalMidnightDate extends Date {
+    getFullYear() { return 2027; }
+    getMonth() { return 4; }
+    getDate() { return 14; }
+  }
+  const localShiftedDate = new LocalMidnightDate("2027-05-13T17:00:00.000Z");
+  assert.equal(localShiftedDate.toISOString().slice(0, 10), "2027-05-13");
+  assert.equal(isoDate(localShiftedDate), "2027-05-14");
+  assert.equal(isoDate(new Date(2027, 4, 14)), "2027-05-14");
+
+  const datePool = new FakePostgresPool();
+  const store = new EventMediaStore(storageDir, mediaStorage, datePool);
+  await store.initialize();
+  const created = await store.createEvent({ name: "Timezone check", date: "2027-05-14" });
+  assert.equal(created.date, "2027-05-14");
+  const updated = await store.updateEvent(created.id, { name: "Timezone check", date: "2027-12-05" });
+  assert.equal(updated.date, "2027-12-05");
+
+  const reloadedStore = new EventMediaStore(storageDir, mediaStorage, datePool);
+  await reloadedStore.initialize();
+  assert.equal(reloadedStore.getEvent(created.id).date, "2027-12-05");
+});
+
+test("legacy media with size 0 resolves actual file size and startup cleans leftover staging files", async () => {
+  const migrationPool = new FakePostgresPool();
+  const mediaId = randomUUID();
+  const filename = "legacy-zero-size.png";
+  const filePath = path.join(storageDir, "photos", filename);
+  const leftoverStagingFile = path.join(storageDir, "staging", "abandoned-upload.png");
+  await mkdir(path.dirname(filePath), { recursive: true });
+  await mkdir(path.dirname(leftoverStagingFile), { recursive: true });
+  await writeFile(filePath, PNG_BYTES);
+  await writeFile(leftoverStagingFile, Buffer.from("incomplete"));
+  await writeFile(path.join(storageDir, "events.json"), "[]\n");
+  await writeFile(path.join(storageDir, "media.json"), `${JSON.stringify([{
+    id: mediaId,
+    eventId: randomUUID(),
+    participantId: randomUUID(),
+    kind: "photo",
+    mimeType: "image/png",
+    filename,
+    size: 0,
+    createdAt: new Date().toISOString(),
+  }])}\n`);
+
+  const store = new EventMediaStore(storageDir, mediaStorage, migrationPool);
+  await store.initialize();
+  const migrated = store.getMedia(mediaId);
+  assert.equal(migrated.size, PNG_BYTES.length);
+  assert.equal(Number(migrationPool.tables.media[0].size), PNG_BYTES.length);
+  assert.deepEqual(await readdir(path.join(storageDir, "staging")), []);
 });

@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: snapora-api
+    runtime: node
+    buildCommand: npm ci --omit=dev
+    startCommand: npm run start:server
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY
+        value: "1"
+      - key: REQUIRE_HTTPS
+        value: "true"
+      - key: FRONTEND_ORIGINS
+        value: https://snapora-mu.vercel.app
+      - key: SIA_INDEXER_URL
+        value: https://sia.storage
+      - key: SIA_SERVICE_URL
+        value: https://snapora-mu.vercel.app
+      - key: STORAGE_DIR
+        value: ./storage
+      - key: DATABASE_URL
+        sync: false
+      - key: ADMIN_USERNAME
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: SIA_APP_ID
+        sync: false
+      - key: SIA_APP_KEY
+        sync: false

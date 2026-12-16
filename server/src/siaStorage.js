@@ -66,11 +66,14 @@ export class SiaMediaStorage {
   }
 
   async deleteObjects(objectIds) {
-    if (objectIds.length === 0) return;
+    const targets = objectIds.filter((objectId) => typeof objectId === "string" && objectId.length > 0);
+    if (targets.length === 0) return;
+    const deletedObjectIds = [];
     const errors = [];
-    for (const objectId of objectIds) {
+    for (const objectId of targets) {
       try {
         await this.sdk.deleteObject(objectId);
+        deletedObjectIds.push(objectId);
       } catch (error) {
         errors.push(error);
       }
@@ -81,7 +84,9 @@ export class SiaMediaStorage {
       errors.push(error);
     }
     if (errors.length) {
-      throw new AggregateError(errors, "Sia could not completely delete and unpin the media objects.");
+      const aggregate = new AggregateError(errors, "Sia could not completely delete and unpin the media objects.");
+      aggregate.deletedObjectIds = deletedObjectIds;
+      throw aggregate;
     }
   }
 }

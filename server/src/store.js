@@ -1,9 +1,59 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 
 const PHOTO_LIMIT = 10;
 const VIDEO_LIMIT = 3;
+const MIGRATION_LOCK_ID = "7410923052026";
+const LEGACY_IMPORT_ID = "legacy-json-v1";
+
+const SCHEMA = `
+  CREATE TABLE IF NOT EXISTS snapora_migrations (
+    id TEXT PRIMARY KEY,
+    completed_at TIMESTAMPTZ NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS events (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    event_date DATE NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('open', 'closed')),
+    photo_limit INTEGER NOT NULL,
+    video_limit INTEGER NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS media (
+    id TEXT PRIMARY KEY,
+    client_media_id TEXT,
+    event_id TEXT NOT NULL,
+    participant_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('photo', 'video')),
+    mime_type TEXT NOT NULL,
+    object_id TEXT,
+    size BIGINT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL,
+    filename TEXT
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS media_capture_unique
+    ON media (event_id, participant_id, client_media_id)
+    WHERE client_media_id IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS media_created_at_idx ON media (created_at DESC, id);
+  CREATE INDEX IF NOT EXISTS media_event_idx ON media (event_id, created_at DESC, id);
+  CREATE INDEX IF NOT EXISTS media_participant_idx
+    ON media (event_id, participant_id, kind);
+`;
+
+const EVENT_COLUMNS = `
+  id, name, event_date, status, photo_limit, video_limit, created_at, updated_at
+`;
+const EVENT_SELECT_COLUMNS = `
+  id, name, to_char(event_date, 'YYYY-MM-DD') AS event_date, status,
+  photo_limit, video_limit, created_at, updated_at
+`;
+const MEDIA_COLUMNS = `
+  id, client_media_id, event_id, participant_id, kind, mime_type,
+  object_id, size, created_at, filename
+`;
 
 async function readJson(filePath) {
   try {
@@ -17,8 +67,52 @@ async function readJson(filePath) {
   }
 }
 
+export function isoDate(value) {
+  if (value instanceof Date) {
+    const year = String(value.getFullYear()).padStart(4, "0");
+    const month = String(value.getMonth() + 1).padStart(2, "0");
+    const day = String(value.getDate()).padStart(2, "0");
+    return `${year}-${month}-${day}`;
+  }
+  return String(value);
+}
+
+function isoTimestamp(value) {
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+function eventFromRow(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    date: isoDate(row.event_date),
+    status: row.status,
+    photoLimit: Number(row.photo_limit),
+    videoLimit: Number(row.video_limit),
+    createdAt: isoTimestamp(row.created_at),
+    updatedAt: isoTimestamp(row.updated_at),
+  };
+}
+
+function mediaFromRow(row) {
+  const media = {
+    id: row.id,
+    clientMediaId: row.client_media_id,
+    eventId: row.event_id,
+    participantId: row.participant_id,
+    kind: row.kind,
+    mimeType: row.mime_type,
+    objectId: row.object_id,
+    size: Number(row.size),
+    createdAt: isoTimestamp(row.created_at),
+  };
+  if (row.filename) media.filename = row.filename;
+  return media;
+}
+
 export class EventMediaStore {
-  constructor(storageDir, mediaStorage) {
+  constructor(storageDir, mediaStorage, databasePool) {
+    if (!databasePool) throw new Error("A PostgreSQL connection pool is required.");
     this.storageDir = storageDir;
     this.stagingDir = path.join(storageDir, "staging");
     this.legacyPhotosDir = path.join(storageDir, "photos");
@@ -26,6 +120,7 @@ export class EventMediaStore {
     this.eventsPath = path.join(storageDir, "events.json");
     this.mediaPath = path.join(storageDir, "media.json");
     this.mediaStorage = mediaStorage;
+    this.databasePool = databasePool;
     this.events = [];
     this.media = [];
     this.reservations = new Map();
@@ -33,26 +128,119 @@ export class EventMediaStore {
     this.writeQueue = Promise.resolve();
   }
 
+  async transaction(operation) {
+    const client = await this.databasePool.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await operation(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        throw new AggregateError([error, rollbackError], "The PostgreSQL transaction failed and could not be rolled back.");
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async cleanupStaging() {
+    const entries = await readdir(this.stagingDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isFile() || entry.isSymbolicLink()) {
+        await rm(path.join(this.stagingDir, entry.name), { force: true });
+      }
+    }
+  }
+
   async initialize() {
     await mkdir(this.stagingDir, { recursive: true });
-    this.events = await readJson(this.eventsPath);
-    this.media = await readJson(this.mediaPath);
+    await this.cleanupStaging();
+    const rows = await this.transaction(async (client) => {
+      await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [MIGRATION_LOCK_ID]);
+      await client.query(SCHEMA);
+      const counts = await client.query(`
+        SELECT (SELECT COUNT(*) FROM events) AS events_count,
+               (SELECT COUNT(*) FROM media) AS media_count
+      `);
+      const databaseIsEmpty = Number(counts.rows[0].events_count) === 0
+        && Number(counts.rows[0].media_count) === 0;
+      const migration = await client.query(
+        "SELECT id FROM snapora_migrations WHERE id = $1",
+        [LEGACY_IMPORT_ID],
+      );
+
+      if (migration.rows.length === 0) {
+        if (databaseIsEmpty) {
+          const [legacyEvents, legacyMedia] = await Promise.all([
+            readJson(this.eventsPath),
+            readJson(this.mediaPath),
+          ]);
+          for (const event of legacyEvents) {
+            await client.query(`
+              INSERT INTO events (${EVENT_COLUMNS})
+              VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+              ON CONFLICT (id) DO NOTHING
+            `, [
+              event.id,
+              event.name,
+              event.date,
+              event.status,
+              event.photoLimit ?? PHOTO_LIMIT,
+              event.videoLimit ?? VIDEO_LIMIT,
+              event.createdAt,
+              event.updatedAt ?? event.createdAt,
+            ]);
+          }
+          for (const item of legacyMedia) {
+            await client.query(`
+              INSERT INTO media (${MEDIA_COLUMNS})
+              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+              ON CONFLICT (id) DO NOTHING
+            `, [
+              item.id,
+              item.clientMediaId || null,
+              item.eventId,
+              item.participantId,
+              item.kind,
+              item.mimeType,
+              item.objectId || null,
+              item.size ?? 0,
+              item.createdAt,
+              item.filename || null,
+            ]);
+          }
+        }
+        await client.query(
+          "INSERT INTO snapora_migrations (id, completed_at) VALUES ($1, $2)",
+          [LEGACY_IMPORT_ID, new Date().toISOString()],
+        );
+      }
+
+      const [events, media] = await Promise.all([
+        client.query(`SELECT ${EVENT_SELECT_COLUMNS} FROM events ORDER BY created_at ASC, id ASC`),
+        client.query(`SELECT ${MEDIA_COLUMNS} FROM media ORDER BY created_at ASC, id ASC`),
+      ]);
+      return { events: events.rows.map(eventFromRow), media: media.rows.map(mediaFromRow) };
+    });
+
+    this.events = rows.events;
+    this.media = rows.media;
     await this.migrateLegacyMedia();
   }
 
   async migrateLegacyMedia() {
-    for (const [index, item] of this.media.entries()) {
+    for (const item of [...this.media]) {
       if (item.objectId) {
         if (item.filename) {
           await rm(this.legacyMediaPath(item), { force: true });
-          const next = this.media.map((record, recordIndex) => {
-            if (recordIndex !== index) return record;
-            const migrated = { ...record };
-            delete migrated.filename;
-            return migrated;
-          });
-          await this.persist(this.mediaPath, next);
-          this.media = next;
+          await this.databasePool.query("UPDATE media SET filename = NULL WHERE id = $1", [item.id]);
+          this.media = this.media.map((record) => record.id === item.id
+            ? withoutFilename(record)
+            : record);
         }
         continue;
       }
@@ -62,11 +250,17 @@ export class EventMediaStore {
       if (!fileInfo.isFile() || fileInfo.isSymbolicLink()) {
         throw new Error("A legacy media record does not reference a regular file.");
       }
+      const resolvedSize = Number(item.size) > 0 ? Number(item.size) : fileInfo.size;
       const objectId = await this.mediaStorage.uploadFile(filePath);
-      const migrated = { ...item, objectId, size: item.size ?? fileInfo.size };
-      const withObjectId = this.media.map((record, recordIndex) => recordIndex === index ? migrated : record);
+      let updated;
       try {
-        await this.persist(this.mediaPath, withObjectId);
+        const result = await this.databasePool.query(`
+          UPDATE media
+          SET object_id = $1, size = $2, filename = NULL
+          WHERE id = $3 AND object_id IS NULL
+          RETURNING ${MEDIA_COLUMNS}
+        `, [objectId, resolvedSize, item.id]);
+        updated = result.rows[0] ? mediaFromRow(result.rows[0]) : null;
       } catch (error) {
         try {
           await this.mediaStorage.deleteObjects([objectId]);
@@ -75,17 +269,24 @@ export class EventMediaStore {
         }
         throw error;
       }
-      this.media = withObjectId;
-      await rm(filePath, { force: true });
 
-      const withoutFilename = this.media.map((record, recordIndex) => {
-        if (recordIndex !== index) return record;
-        const cleaned = { ...record };
-        delete cleaned.filename;
-        return cleaned;
-      });
-      await this.persist(this.mediaPath, withoutFilename);
-      this.media = withoutFilename;
+      if (!updated) {
+        const current = await this.databasePool.query(`SELECT ${MEDIA_COLUMNS} FROM media WHERE id = $1`, [item.id]);
+        try {
+          await this.mediaStorage.deleteObjects([objectId]);
+        } catch (cleanupError) {
+          throw new Error("A concurrently migrated Sia object could not be removed.", { cause: cleanupError });
+        }
+        if (!current.rows[0]?.object_id) {
+          throw new Error("Legacy media metadata disappeared during migration.");
+        }
+        this.media = this.media.map((record) => record.id === item.id ? mediaFromRow(current.rows[0]) : record);
+        await rm(filePath, { force: true });
+        continue;
+      }
+
+      this.media = this.media.map((record) => record.id === item.id ? updated : record);
+      await rm(filePath, { force: true });
     }
   }
 
@@ -103,17 +304,6 @@ export class EventMediaStore {
     return pending;
   }
 
-  async persist(filePath, value) {
-    const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
-    await writeFile(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-    try {
-      await rename(temporaryPath, filePath);
-    } catch (error) {
-      await rm(temporaryPath, { force: true });
-      throw error;
-    }
-  }
-
   listEvents() {
     return this.events.map((event) => ({ ...event }));
   }
@@ -125,43 +315,44 @@ export class EventMediaStore {
 
   createEvent({ name, date }) {
     return this.serialize(async () => {
-      const event = {
-        id: randomUUID(),
-        name,
-        date,
-        status: "closed",
-        photoLimit: PHOTO_LIMIT,
-        videoLimit: VIDEO_LIMIT,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
-      const next = [...this.events, event];
-      await this.persist(this.eventsPath, next);
-      this.events = next;
+      const now = new Date().toISOString();
+      const result = await this.databasePool.query(`
+        INSERT INTO events (${EVENT_COLUMNS})
+        VALUES ($1, $2, $3, 'closed', $4, $5, $6, $6)
+        RETURNING ${EVENT_SELECT_COLUMNS}
+      `, [randomUUID(), name, date, PHOTO_LIMIT, VIDEO_LIMIT, now]);
+      const event = eventFromRow(result.rows[0]);
+      this.events = [...this.events, event];
       return { ...event };
     });
   }
 
   updateEvent(id, { name, date }) {
     return this.serialize(async () => {
-      const current = this.events.find((event) => event.id === id);
-      if (!current) return null;
-      const updated = { ...current, name, date, updatedAt: new Date().toISOString() };
-      const next = this.events.map((event) => event.id === id ? updated : event);
-      await this.persist(this.eventsPath, next);
-      this.events = next;
+      const updatedAt = new Date().toISOString();
+      const result = await this.databasePool.query(`
+        UPDATE events SET name = $2, event_date = $3, updated_at = $4
+        WHERE id = $1
+        RETURNING ${EVENT_SELECT_COLUMNS}
+      `, [id, name, date, updatedAt]);
+      if (!result.rows[0]) return null;
+      const updated = eventFromRow(result.rows[0]);
+      this.events = this.events.map((event) => event.id === id ? updated : event);
       return { ...updated };
     });
   }
 
   updateEventStatus(id, status) {
     return this.serialize(async () => {
-      const current = this.events.find((event) => event.id === id);
-      if (!current) return null;
-      const updated = { ...current, status, updatedAt: new Date().toISOString() };
-      const next = this.events.map((event) => event.id === id ? updated : event);
-      await this.persist(this.eventsPath, next);
-      this.events = next;
+      const updatedAt = new Date().toISOString();
+      const result = await this.databasePool.query(`
+        UPDATE events SET status = $2, updated_at = $3
+        WHERE id = $1
+        RETURNING ${EVENT_SELECT_COLUMNS}
+      `, [id, status, updatedAt]);
+      if (!result.rows[0]) return null;
+      const updated = eventFromRow(result.rows[0]);
+      this.events = this.events.map((event) => event.id === id ? updated : event);
       return { ...updated };
     });
   }
@@ -209,16 +400,65 @@ export class EventMediaStore {
     return this.serialize(async () => {
       const duplicate = this.getMediaByClientId(record.eventId, record.participantId, record.clientMediaId);
       if (duplicate) return { media: duplicate };
-      const event = this.events.find((item) => item.id === record.eventId);
-      if (!event) return { error: "EVENT_NOT_FOUND" };
-      if (event.status !== "open") return { error: "EVENT_CLOSED" };
       if (typeof record.objectId !== "string" || !record.objectId) {
         throw new Error("Media metadata requires a Sia object ID.");
       }
-      const next = [...this.media, record];
-      await this.persist(this.mediaPath, next);
-      this.media = next;
-      return { media: { ...record } };
+
+      const outcome = await this.transaction(async (client) => {
+        const existing = await client.query(`
+          SELECT ${MEDIA_COLUMNS} FROM media
+          WHERE event_id = $1 AND participant_id = $2 AND client_media_id = $3
+        `, [record.eventId, record.participantId, record.clientMediaId]);
+        if (existing.rows[0]) return { media: mediaFromRow(existing.rows[0]) };
+
+        const eventResult = await client.query(`
+          SELECT status, photo_limit, video_limit FROM events WHERE id = $1 FOR UPDATE
+        `, [record.eventId]);
+        const event = eventResult.rows[0];
+        if (!event) return { error: "EVENT_NOT_FOUND" };
+        if (event.status !== "open") return { error: "EVENT_CLOSED" };
+
+        const countResult = await client.query(`
+          SELECT COUNT(*) AS media_count FROM media
+          WHERE event_id = $1 AND participant_id = $2 AND kind = $3
+        `, [record.eventId, record.participantId, record.kind]);
+        const limit = Number(record.kind === "photo" ? event.photo_limit : event.video_limit);
+        if (Number(countResult.rows[0].media_count) >= limit) return { error: "UPLOAD_LIMIT_REACHED" };
+
+        const inserted = await client.query(`
+          INSERT INTO media (${MEDIA_COLUMNS})
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL)
+          ON CONFLICT (event_id, participant_id, client_media_id)
+            WHERE client_media_id IS NOT NULL DO NOTHING
+          RETURNING ${MEDIA_COLUMNS}
+        `, [
+          record.id,
+          record.clientMediaId,
+          record.eventId,
+          record.participantId,
+          record.kind,
+          record.mimeType,
+          record.objectId,
+          record.size,
+          record.createdAt,
+        ]);
+        if (inserted.rows[0]) return { media: mediaFromRow(inserted.rows[0]) };
+        const racedDuplicate = await client.query(`
+          SELECT ${MEDIA_COLUMNS} FROM media
+          WHERE event_id = $1 AND participant_id = $2 AND client_media_id = $3
+        `, [record.eventId, record.participantId, record.clientMediaId]);
+        if (!racedDuplicate.rows[0]) {
+          throw new Error("The media record could not be inserted or retrieved after a duplicate upload.");
+        }
+        return { media: mediaFromRow(racedDuplicate.rows[0]) };
+      });
+
+      if (outcome.error) return outcome;
+      const media = outcome.media;
+      if (!this.media.some((item) => item.id === media.id)) {
+        this.media = [...this.media, media];
+      }
+      return { media: { ...media } };
     });
   }
 
@@ -238,10 +478,16 @@ export class EventMediaStore {
     return this.serialize(async () => {
       const item = this.media.find((media) => media.id === id);
       if (!item) return false;
-      await this.mediaStorage.deleteObjects([item.objectId]);
-      const next = this.media.filter((media) => media.id !== id);
-      await this.persist(this.mediaPath, next);
-      this.media = next;
+      const deleted = await this.transaction(async (client) => {
+        const result = await client.query("DELETE FROM media WHERE id = $1", [id]);
+        if (result.rowCount === 0) return false;
+        if (item.objectId) {
+          await this.mediaStorage.deleteObjects([item.objectId]);
+        }
+        return true;
+      });
+      if (!deleted) return false;
+      this.media = this.media.filter((media) => media.id !== id);
       return true;
     });
   }
@@ -253,13 +499,46 @@ export class EventMediaStore {
       }
       if (!this.events.some((event) => event.id === id)) return { error: "EVENT_NOT_FOUND" };
       const records = this.media.filter((media) => media.eventId === id);
-      await this.mediaStorage.deleteObjects(records.map((media) => media.objectId));
-      const events = this.events.filter((event) => event.id !== id);
-      const media = this.media.filter((record) => record.eventId !== id);
-      await this.persist(this.eventsPath, events);
-      await this.persist(this.mediaPath, media);
-      this.events = events;
-      this.media = media;
+      const objectIds = records
+        .map((media) => media.objectId)
+        .filter((objectId) => typeof objectId === "string" && objectId.length > 0);
+
+      let deleted;
+      try {
+        deleted = await this.transaction(async (client) => {
+          await client.query("DELETE FROM media WHERE event_id = $1", [id]);
+          const result = await client.query("DELETE FROM events WHERE id = $1", [id]);
+          if (result.rowCount === 0) return false;
+          if (objectIds.length > 0) {
+            await this.mediaStorage.deleteObjects(objectIds);
+          }
+          return true;
+        });
+      } catch (error) {
+        const deletedObjectIds = new Set(error.deletedObjectIds || []);
+        if (deletedObjectIds.size > 0) {
+          const removedMediaIds = records
+            .filter((media) => deletedObjectIds.has(media.objectId))
+            .map((media) => media.id);
+          if (removedMediaIds.length > 0) {
+            try {
+              await this.databasePool.query("DELETE FROM media WHERE id = ANY($1::text[])", [removedMediaIds]);
+              const removedSet = new Set(removedMediaIds);
+              this.media = this.media.filter((media) => !removedSet.has(media.id));
+            } catch (cleanupError) {
+              throw new AggregateError(
+                [error, cleanupError],
+                "Partial Sia deletion occurred and deleted media metadata could not be reconciled.",
+              );
+            }
+          }
+        }
+        throw error;
+      }
+
+      if (!deleted) return { error: "EVENT_NOT_FOUND" };
+      this.events = this.events.filter((event) => event.id !== id);
+      this.media = this.media.filter((media) => media.eventId !== id);
       return { deleted: true };
     });
   }
@@ -297,4 +576,10 @@ export class EventMediaStore {
     }
     return [...groups.values()].sort((a, b) => b.lastUploadAt.localeCompare(a.lastUploadAt));
   }
+}
+
+function withoutFilename(record) {
+  const next = { ...record };
+  delete next.filename;
+  return next;
 }

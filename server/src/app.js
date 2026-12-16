@@ -64,9 +64,10 @@ function byteRange(header, size) {
   return { range: { start, length: end - start + 1 }, invalid: false };
 }
 
-export async function createApp({ config, storageDir = config.storageDir, mediaStorage } = {}) {
+export async function createApp({ config, storageDir = config.storageDir, mediaStorage, databasePool } = {}) {
   if (!mediaStorage) throw new Error("A Sia media storage adapter is required.");
-  const store = new EventMediaStore(storageDir, mediaStorage);
+  if (!databasePool) throw new Error("A PostgreSQL connection pool is required.");
+  const store = new EventMediaStore(storageDir, mediaStorage, databasePool);
   await store.initialize();
   const sessions = new AdminSessions(config);
   const app = express();
@@ -94,6 +95,7 @@ export async function createApp({ config, storageDir = config.storageDir, mediaS
   const loginLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     limit: 5,
+    skipSuccessfulRequests: true,
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: { code: "LOGIN_RATE_LIMITED", message: "Too many login attempts. Try again later." } },
@@ -450,6 +452,9 @@ export async function createApp({ config, storageDir = config.storageDir, mediaS
       };
       const result = await store.createMedia(record);
       if (result.error) {
+        if (result.error === "UPLOAD_LIMIT_REACHED") {
+          throw new ApiError(409, result.error, "This participant has reached the event media limit.");
+        }
         throw new ApiError(result.error === "EVENT_CLOSED" ? 409 : 404,
           result.error, result.error === "EVENT_CLOSED"
             ? "This event is closed and cannot receive new media."
