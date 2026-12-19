@@ -48,7 +48,12 @@ export function loadConfig(env = process.env) {
     username,
     password,
     allowedOrigins: new Set(origins),
-    storageDir: path.resolve(serverDirectory, "..", env.STORAGE_DIR || "storage"),
+    storageDir: path.resolve(
+    serverDirectory,
+    "..",
+    env.STORAGE_DIR?.trim() ||
+        (env.NODE_ENV === "production" ? "/tmp/snapora-storage" : "storage"),
+    ),
     siaAppId: env.SIA_APP_ID?.trim() || "",
     siaAppKey: env.SIA_APP_KEY?.trim() || "",
     siaIndexerUrl: `${siaIndexerUrl.origin}${siaIndexerUrl.pathname.replace(/\/$/, "")}`,
